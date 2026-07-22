@@ -16,6 +16,7 @@ import (
 	"github.com/syncthing/syncthing/lib/config"
 	"github.com/syncthing/syncthing/lib/db/backend"
 	"github.com/syncthing/syncthing/lib/events"
+	"github.com/syncthing/syncthing/lib/locations"
 	"github.com/syncthing/syncthing/lib/protocol"
 	"github.com/syncthing/syncthing/lib/svcutil"
 	"github.com/syncthing/syncthing/lib/tlsutil"
@@ -80,7 +81,11 @@ func TestStartupFail(t *testing.T) {
 	defer os.Remove(cfg.ConfigPath())
 
 	db := backend.OpenMemory()
-	app, err := New(cfg, db, events.NoopLogger, cert, Options{})
+	locDirs, err := locations.CreateLocations(tmpDir, tmpDir, tmpDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app, err := New(cfg, db, events.NoopLogger, cert, Options{}, locDirs)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/syncthing/syncthing/lib/fs"
+	"github.com/syncthing/syncthing/lib/sync"
 )
 
 // LocationEnum Location enums
@@ -56,6 +57,20 @@ type LocationDirs struct {
 	base map[BaseDirEnum]string
 }
 
+var (
+	defaultLocDirs *LocationDirs
+	defaultMut     = sync.NewMutex()
+)
+
+func init() {
+	var err error
+	defaultLocDirs, err = CreateDefaultLocations()
+	if err != nil {
+		fmt.Println(err)
+		panic("Failed to create default locations")
+	}
+}
+
 func CreateDefaultLocations() (*LocationDirs, error) {
 	userHome := userHomeDir()
 	config := defaultConfigDir(userHome)
@@ -91,6 +106,36 @@ func (locDirs *LocationDirs) Get(location LocationEnum) string {
 
 func (locDirs *LocationDirs) GetBaseDir(baseDir BaseDirEnum) string {
 	return locDirs.base[baseDir]
+}
+
+func (locDirs *LocationDirs) SetBaseDir(baseDir BaseDirEnum, path string) error {
+	if !filepath.IsAbs(path) {
+		abs, err := filepath.Abs(path)
+		if err != nil {
+			return err
+		}
+		path = abs
+	}
+	locDirs.base[baseDir] = path
+	return locDirs.expandLocations()
+}
+
+func Get(location LocationEnum) string {
+	defaultMut.Lock()
+	defer defaultMut.Unlock()
+	return defaultLocDirs.Get(location)
+}
+
+func GetBaseDir(baseDir BaseDirEnum) string {
+	defaultMut.Lock()
+	defer defaultMut.Unlock()
+	return defaultLocDirs.GetBaseDir(baseDir)
+}
+
+func SetBaseDir(baseDir BaseDirEnum, path string) error {
+	defaultMut.Lock()
+	defer defaultMut.Unlock()
+	return defaultLocDirs.SetBaseDir(baseDir, path)
 }
 
 // Use the variables from baseDirs here
@@ -136,6 +181,12 @@ func (locDirs *LocationDirs) GetTimestamped(key LocationEnum) string {
 	tpl := locDirs.loc[key]
 	now := time.Now().Format("20060102-150405")
 	return strings.ReplaceAll(tpl, "${timestamp}", now)
+}
+
+func GetTimestamped(key LocationEnum) string {
+	defaultMut.Lock()
+	defer defaultMut.Unlock()
+	return defaultLocDirs.GetTimestamped(key)
 }
 
 // defaultConfigDir returns the default configuration directory, as figured

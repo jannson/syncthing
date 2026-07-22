@@ -81,6 +81,9 @@ type folder struct {
 
 	puller    puller
 	versioner versioner.Versioner
+
+	onDemandPullPolicy onDemandPullPolicy
+	deleteIntentPolicy deleteIntentPolicy
 }
 
 type syncRequest struct {
@@ -90,6 +93,14 @@ type syncRequest struct {
 
 type puller interface {
 	pull() (bool, error) // true when successful and should not be retried
+}
+
+type onDemandPullPolicy interface {
+	ShouldPull(name string) bool
+}
+
+type deleteIntentPolicy interface {
+	ShouldDelete(name string) bool
 }
 
 func newFolder(model *model,
@@ -137,6 +148,9 @@ func newFolder(model *model,
 		watchMut:         sync.NewMutex(),
 
 		versioner: ver,
+	}
+	if cfg.Type == config.FolderTypeOnDemandSendReceive {
+		f.onDemandPullPolicy = model.onDemandPins.folderPolicy(cfg.ID)
 	}
 	f.pullPause = f.pullBasePause()
 	f.pullFailTimer = time.NewTimer(0)
@@ -736,6 +750,15 @@ func (f *folder) scanSubdirsDeletedAndIgnored(subDirs []string, batch *db.FileIn
 						// Don't ignore parents of this not ignored item
 						toIgnore = toIgnore[:0]
 						ignoredParent = ""
+					}
+					return true
+				}
+				if f.deleteIntentPolicy != nil && !f.deleteIntentPolicy.ShouldDelete(file.Name) {
+					nf := file.ConvertToMustRescanFileInfo()
+					nf.LocalFlags |= f.localFlags
+					l.Debugln("marking file as locally evicted", nf)
+					if batchAppend(nf, snap) {
+						changes++
 					}
 					return true
 				}

@@ -378,6 +378,30 @@ type Model struct {
 	onHelloReturnsOnCall map[int]struct {
 		result1 error
 	}
+	OnDemandPinStub        func(string, string) string
+	onDemandPinMutex       sync.RWMutex
+	onDemandPinArgsForCall []struct {
+		arg1 string
+		arg2 string
+	}
+	onDemandPinReturns struct {
+		result1 string
+	}
+	onDemandPinReturnsOnCall map[int]struct {
+		result1 string
+	}
+	OnDemandPinStatusStub        func(string, string) string
+	onDemandPinStatusMutex       sync.RWMutex
+	onDemandPinStatusArgsForCall []struct {
+		arg1 string
+		arg2 string
+	}
+	onDemandPinStatusReturns struct {
+		result1 string
+	}
+	onDemandPinStatusReturnsOnCall map[int]struct {
+		result1 string
+	}
 	OverrideStub        func(string)
 	overrideMutex       sync.RWMutex
 	overrideArgsForCall []struct {
@@ -2295,6 +2319,130 @@ func (fake *Model) OnHelloReturnsOnCall(i int, result1 error) {
 	}{result1}
 }
 
+func (fake *Model) OnDemandPin(arg1 string, arg2 string) string {
+	fake.onDemandPinMutex.Lock()
+	ret, specificReturn := fake.onDemandPinReturnsOnCall[len(fake.onDemandPinArgsForCall)]
+	fake.onDemandPinArgsForCall = append(fake.onDemandPinArgsForCall, struct {
+		arg1 string
+		arg2 string
+	}{arg1, arg2})
+	stub := fake.OnDemandPinStub
+	fakeReturns := fake.onDemandPinReturns
+	fake.recordInvocation("OnDemandPin", []interface{}{arg1, arg2})
+	fake.onDemandPinMutex.Unlock()
+	if stub != nil {
+		return stub(arg1, arg2)
+	}
+	if specificReturn {
+		return ret.result1
+	}
+	return fakeReturns.result1
+}
+
+func (fake *Model) OnDemandPinCallCount() int {
+	fake.onDemandPinMutex.RLock()
+	defer fake.onDemandPinMutex.RUnlock()
+	return len(fake.onDemandPinArgsForCall)
+}
+
+func (fake *Model) OnDemandPinCalls(stub func(string, string) string) {
+	fake.onDemandPinMutex.Lock()
+	defer fake.onDemandPinMutex.Unlock()
+	fake.OnDemandPinStub = stub
+}
+
+func (fake *Model) OnDemandPinArgsForCall(i int) (string, string) {
+	fake.onDemandPinMutex.RLock()
+	defer fake.onDemandPinMutex.RUnlock()
+	argsForCall := fake.onDemandPinArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2
+}
+
+func (fake *Model) OnDemandPinReturns(result1 string) {
+	fake.onDemandPinMutex.Lock()
+	defer fake.onDemandPinMutex.Unlock()
+	fake.OnDemandPinStub = nil
+	fake.onDemandPinReturns = struct {
+		result1 string
+	}{result1}
+}
+
+func (fake *Model) OnDemandPinReturnsOnCall(i int, result1 string) {
+	fake.onDemandPinMutex.Lock()
+	defer fake.onDemandPinMutex.Unlock()
+	fake.OnDemandPinStub = nil
+	if fake.onDemandPinReturnsOnCall == nil {
+		fake.onDemandPinReturnsOnCall = make(map[int]struct {
+			result1 string
+		})
+	}
+	fake.onDemandPinReturnsOnCall[i] = struct {
+		result1 string
+	}{result1}
+}
+
+func (fake *Model) OnDemandPinStatus(arg1 string, arg2 string) string {
+	fake.onDemandPinStatusMutex.Lock()
+	ret, specificReturn := fake.onDemandPinStatusReturnsOnCall[len(fake.onDemandPinStatusArgsForCall)]
+	fake.onDemandPinStatusArgsForCall = append(fake.onDemandPinStatusArgsForCall, struct {
+		arg1 string
+		arg2 string
+	}{arg1, arg2})
+	stub := fake.OnDemandPinStatusStub
+	fakeReturns := fake.onDemandPinStatusReturns
+	fake.recordInvocation("OnDemandPinStatus", []interface{}{arg1, arg2})
+	fake.onDemandPinStatusMutex.Unlock()
+	if stub != nil {
+		return stub(arg1, arg2)
+	}
+	if specificReturn {
+		return ret.result1
+	}
+	return fakeReturns.result1
+}
+
+func (fake *Model) OnDemandPinStatusCallCount() int {
+	fake.onDemandPinStatusMutex.RLock()
+	defer fake.onDemandPinStatusMutex.RUnlock()
+	return len(fake.onDemandPinStatusArgsForCall)
+}
+
+func (fake *Model) OnDemandPinStatusCalls(stub func(string, string) string) {
+	fake.onDemandPinStatusMutex.Lock()
+	defer fake.onDemandPinStatusMutex.Unlock()
+	fake.OnDemandPinStatusStub = stub
+}
+
+func (fake *Model) OnDemandPinStatusArgsForCall(i int) (string, string) {
+	fake.onDemandPinStatusMutex.RLock()
+	defer fake.onDemandPinStatusMutex.RUnlock()
+	argsForCall := fake.onDemandPinStatusArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2
+}
+
+func (fake *Model) OnDemandPinStatusReturns(result1 string) {
+	fake.onDemandPinStatusMutex.Lock()
+	defer fake.onDemandPinStatusMutex.Unlock()
+	fake.OnDemandPinStatusStub = nil
+	fake.onDemandPinStatusReturns = struct {
+		result1 string
+	}{result1}
+}
+
+func (fake *Model) OnDemandPinStatusReturnsOnCall(i int, result1 string) {
+	fake.onDemandPinStatusMutex.Lock()
+	defer fake.onDemandPinStatusMutex.Unlock()
+	fake.OnDemandPinStatusStub = nil
+	if fake.onDemandPinStatusReturnsOnCall == nil {
+		fake.onDemandPinStatusReturnsOnCall = make(map[int]struct {
+			result1 string
+		})
+	}
+	fake.onDemandPinStatusReturnsOnCall[i] = struct {
+		result1 string
+	}{result1}
+}
+
 func (fake *Model) Override(arg1 string) {
 	fake.overrideMutex.Lock()
 	fake.overrideArgsForCall = append(fake.overrideArgsForCall, struct {
@@ -3284,6 +3432,10 @@ func (fake *Model) Invocations() map[string][][]interface{} {
 	defer fake.numConnectionsMutex.RUnlock()
 	fake.onHelloMutex.RLock()
 	defer fake.onHelloMutex.RUnlock()
+	fake.onDemandPinMutex.RLock()
+	defer fake.onDemandPinMutex.RUnlock()
+	fake.onDemandPinStatusMutex.RLock()
+	defer fake.onDemandPinStatusMutex.RUnlock()
 	fake.overrideMutex.RLock()
 	defer fake.overrideMutex.RUnlock()
 	fake.pendingDevicesMutex.RLock()

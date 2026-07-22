@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -17,6 +18,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -26,6 +28,7 @@ import (
 	"time"
 
 	"github.com/d4l3k/messagediff"
+	"github.com/syncthing/syncthing/lib/appext"
 	"github.com/syncthing/syncthing/lib/assets"
 	"github.com/syncthing/syncthing/lib/config"
 	connmocks "github.com/syncthing/syncthing/lib/connections/mocks"
@@ -57,7 +60,30 @@ var (
 func init() {
 	dev1, _ = protocol.DeviceIDFromString("AIR6LPZ-7K4PTTV-UXQSMUU-CPQ5YWH-OEDFIIQ-JUG777G-2YQXXR5-YD6AWQR")
 	apiCfg.GUIReturns(config.GUIConfiguration{APIKey: testAPIKey})
+	appext.SetMgr(testAppManager{})
 }
+
+type testAppManager struct{}
+
+func (testAppManager) SetGuiHandler(string, appext.GuiHandler) {}
+
+func (testAppManager) GetGuiListener(string, string) (net.Listener, error) {
+	return nil, appext.ErrNext
+}
+
+func (testAppManager) GetDeviceID(*tls.ConnectionState) (protocol.DeviceID, error) {
+	return protocol.DeviceID{}, appext.ErrNext
+}
+
+func (testAppManager) ServerConns(string) <-chan appext.Conn {
+	return nil
+}
+
+func (testAppManager) Dial(context.Context, string, protocol.DeviceID, *url.URL) (net.Conn, error) {
+	return nil, appext.ErrNext
+}
+
+func (testAppManager) OnLocalFolderMissing(protocol.DeviceID, protocol.DeviceID, string) {}
 
 func TestMain(m *testing.M) {
 	orig := locations.GetBaseDir(locations.ConfigBaseDir)
@@ -125,7 +151,11 @@ func TestStopAfterBrokenConfig(t *testing.T) {
 	}
 	w := config.Wrap("/dev/null", cfg, protocol.LocalDeviceID, events.NoopLogger)
 
-	srv := New(protocol.LocalDeviceID, w, "", "syncthing", nil, nil, nil, events.NoopLogger, nil, nil, nil, nil, nil, nil, false).(*service)
+	locDirs, err := locations.CreateLocations(confDir, confDir, confDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := New(protocol.LocalDeviceID, w, "", "syncthing", nil, nil, nil, events.NoopLogger, nil, nil, nil, nil, nil, nil, false, locDirs).(*service)
 	defer os.Remove(token)
 
 	srv.started = make(chan string)
@@ -592,6 +622,10 @@ func TestHTTPLogin(t *testing.T) {
 
 func startHTTP(cfg config.Wrapper) (string, context.CancelFunc, error) {
 	m := new(modelmocks.Model)
+	return startHTTPWithModel(cfg, m)
+}
+
+func startHTTPWithModel(cfg config.Wrapper, m *modelmocks.Model) (string, context.CancelFunc, error) {
 	assetDir := "../../gui"
 	eventSub := new(eventmocks.BufferedSubscription)
 	diskEventSub := new(eventmocks.BufferedSubscription)
@@ -610,10 +644,15 @@ func startHTTP(cfg config.Wrapper) (string, context.CancelFunc, error) {
 	addrChan := make(chan string)
 	mockedSummary := &modelmocks.FolderSummaryService{}
 	mockedSummary.SummaryReturns(map[string]interface{}{"mocked": true}, nil)
+	ctx, cancel := context.WithCancel(context.Background())
 
 	// Instantiate the API service
 	urService := ur.New(cfg, m, connections, false)
-	svc := New(protocol.LocalDeviceID, cfg, assetDir, "syncthing", m, eventSub, diskEventSub, events.NoopLogger, discoverer, connections, urService, mockedSummary, errorLog, systemLog, false).(*service)
+	locDirs, err := locations.CreateLocations(confDir, confDir, confDir)
+	if err != nil {
+		return "", cancel, err
+	}
+	svc := New(protocol.LocalDeviceID, cfg, assetDir, "syncthing", m, eventSub, diskEventSub, events.NoopLogger, discoverer, connections, urService, mockedSummary, errorLog, systemLog, false, locDirs).(*service)
 	defer os.Remove(token)
 	svc.started = addrChan
 
@@ -622,7 +661,6 @@ func startHTTP(cfg config.Wrapper) (string, context.CancelFunc, error) {
 		PassThroughPanics: true,
 	})
 	supervisor.Add(svc)
-	ctx, cancel := context.WithCancel(context.Background())
 	supervisor.ServeBackground(ctx)
 
 	// Make sure the API service is listening, and get the URL to use.
@@ -640,6 +678,124 @@ func startHTTP(cfg config.Wrapper) (string, context.CancelFunc, error) {
 	baseURL := fmt.Sprintf("http://%s", net.JoinHostPort(host, strconv.Itoa(tcpAddr.Port)))
 
 	return baseURL, cancel, nil
+}
+
+func TestOnDemandPinStatusAPI(t *testing.T) {
+	t.Parallel()
+
+	m := new(modelmocks.Model)
+	pins := make(map[string]string)
+	m.OnDemandPinCalls(func(folder, file string) string {
+		pins[folder+"/"+file] = "pinned"
+		return "pinned"
+	})
+	m.OnDemandPinStatusCalls(func(folder, file string) string {
+		state, ok := pins[folder+"/"+file]
+		if !ok {
+			return "unpinned"
+		}
+		return state
+	})
+
+	baseURL, cancel, err := startHTTPWithModel(apiCfg, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cancel()
+
+	cli := &http.Client{Timeout: time.Second}
+
+	req, _ := http.NewRequest("GET", baseURL+"/rest/linksync/on-demand/status?folder=default&path=remote-only.txt", nil)
+	req.Header.Set("X-API-Key", testAPIKey)
+	resp, err := cli.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]string
+	if err := json.NewDecoder(resp.Body).Decode(&got); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status endpoint returned %s", resp.Status)
+	}
+	if got["state"] != "unpinned" {
+		t.Fatalf("status state = %q, want %q", got["state"], "unpinned")
+	}
+
+	req, _ = http.NewRequest("POST", baseURL+"/rest/linksync/on-demand/pin", strings.NewReader(`{"folder":"default","path":"remote-only.txt"}`))
+	req.Header.Set("X-API-Key", testAPIKey)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err = cli.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got = nil
+	if err := json.NewDecoder(resp.Body).Decode(&got); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("pin endpoint returned %s", resp.Status)
+	}
+	if got["state"] != "pinned" {
+		t.Fatalf("pin state = %q, want %q", got["state"], "pinned")
+	}
+
+	req, _ = http.NewRequest("GET", baseURL+"/rest/linksync/on-demand/status?folder=default&path=remote-only.txt", nil)
+	req.Header.Set("X-API-Key", testAPIKey)
+	resp, err = cli.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got = nil
+	if err := json.NewDecoder(resp.Body).Decode(&got); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status endpoint returned %s", resp.Status)
+	}
+	if got["state"] != "pinned" {
+		t.Fatalf("status state = %q, want %q", got["state"], "pinned")
+	}
+
+	folder, file := m.OnDemandPinArgsForCall(0)
+	if folder != "default" || file != "remote-only.txt" {
+		t.Fatalf("OnDemandPin called with folder=%q file=%q", folder, file)
+	}
+}
+
+func TestOnDemandPinStatusAPIMissingParameters(t *testing.T) {
+	t.Parallel()
+
+	baseURL, cancel, err := startHTTP(apiCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cancel()
+
+	cli := &http.Client{Timeout: time.Second}
+	for _, tc := range []struct {
+		method string
+		url    string
+		body   string
+	}{
+		{method: http.MethodGet, url: "/rest/linksync/on-demand/status?folder=default"},
+		{method: http.MethodPost, url: "/rest/linksync/on-demand/pin", body: `{"folder":"default"}`},
+	} {
+		req, _ := http.NewRequest(tc.method, baseURL+tc.url, strings.NewReader(tc.body))
+		req.Header.Set("X-API-Key", testAPIKey)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := cli.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("%s %s returned %s, want 400 Bad Request", tc.method, tc.url, resp.Status)
+		}
+	}
 }
 
 func TestCSRFRequired(t *testing.T) {
@@ -1104,7 +1260,11 @@ func TestEventMasks(t *testing.T) {
 	cfg := newMockedConfig()
 	defSub := new(eventmocks.BufferedSubscription)
 	diskSub := new(eventmocks.BufferedSubscription)
-	svc := New(protocol.LocalDeviceID, cfg, "", "syncthing", nil, defSub, diskSub, events.NoopLogger, nil, nil, nil, nil, nil, nil, false).(*service)
+	locDirs, err := locations.CreateLocations(confDir, confDir, confDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := New(protocol.LocalDeviceID, cfg, "", "syncthing", nil, defSub, diskSub, events.NoopLogger, nil, nil, nil, nil, nil, nil, false, locDirs).(*service)
 	defer os.Remove(token)
 
 	if mask := svc.getEventMask(""); mask != DefaultEventMask {
