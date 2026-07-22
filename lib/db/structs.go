@@ -131,6 +131,12 @@ func (f FileInfoTruncated) ConvertToIgnoredFileInfo() protocol.FileInfo {
 	return file
 }
 
+func (f FileInfoTruncated) ConvertToMustRescanFileInfo() protocol.FileInfo {
+	file := f.copyToFileInfo()
+	file.SetMustRescan()
+	return file
+}
+
 func (f FileInfoTruncated) ConvertToDeletedFileInfo(by protocol.ShortID) protocol.FileInfo {
 	file := f.copyToFileInfo()
 	file.SetDeleted(by)

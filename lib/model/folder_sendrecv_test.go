@@ -115,6 +115,18 @@ func cleanupSRFolder(f *sendReceiveFolder, m *testModel, wrapperCancel context.C
 	os.RemoveAll(f.Filesystem().URI())
 }
 
+type testOnDemandPullPolicy map[string]bool
+
+func (p testOnDemandPullPolicy) ShouldPull(name string) bool {
+	return p[name]
+}
+
+type testDeleteIntentPolicy map[string]bool
+
+func (p testDeleteIntentPolicy) ShouldDelete(name string) bool {
+	return p[name]
+}
+
 // Layout of the files: (indexes from the above array)
 // 12345678 - Required file
 // 02005008 - Existing file (currently in the index)
@@ -1315,6 +1327,127 @@ func TestPullSymlinkOverExistingWindows(t *testing.T) {
 		t.Error("old file still exists on disk")
 	} else if !fs.IsNotExist(err) {
 		t.Error(err)
+	}
+}
+
+func TestOnDemandPullPolicySkipsUnpinnedFiles(t *testing.T) {
+	name := "remote-only.txt"
+	existingFile := setupFile(name, []int{0})
+	m, f, wcfgCancel := setupSendReceiveFolder(t, existingFile)
+	defer cleanupSRFolder(f, m, wcfgCancel)
+
+	file := protocol.FileInfo{
+		Name:    name,
+		Size:    int64(blocks[1].Size),
+		Blocks:  []protocol.BlockInfo{blocks[1]},
+		Version: protocol.Vector{}.Update(device1.Short()),
+	}
+	must(t, m.Index(device1, f.ID, []protocol.FileInfo{file}))
+	f.onDemandPullPolicy = testOnDemandPullPolicy{}
+
+	dbUpdateChan := make(chan dbUpdateJob, 1)
+	copyChan := make(chan copyBlocksState, 1)
+	scanChan := make(chan string, 1)
+	snap := fsetSnapshot(t, f.fset)
+	defer snap.Release()
+
+	changed, _, _, err := f.processNeeded(snap, dbUpdateChan, copyChan, scanChan)
+	must(t, err)
+	if changed != 0 {
+		t.Fatalf("expected no processed changes for unpinned file, got %d", changed)
+	}
+	if queued := f.queue.lenQueued(); queued != 0 {
+		t.Fatalf("expected unpinned file not to enter pull queue, queued=%d", queued)
+	}
+	if len(f.tempPullErrors) != 0 {
+		t.Fatalf("expected unpinned file not to create pull errors, got %v", f.tempPullErrors)
+	}
+}
+
+func TestOnDemandPullPolicyQueuesPinnedFiles(t *testing.T) {
+	name := "remote-only.txt"
+	existingFile := setupFile(name, []int{0})
+	m, f, wcfgCancel := setupSendReceiveFolder(t, existingFile)
+	defer cleanupSRFolder(f, m, wcfgCancel)
+
+	file := protocol.FileInfo{
+		Name:    name,
+		Size:    int64(blocks[1].Size),
+		Blocks:  []protocol.BlockInfo{blocks[1]},
+		Version: protocol.Vector{}.Update(device1.Short()),
+	}
+	must(t, m.Index(device1, f.ID, []protocol.FileInfo{file}))
+	f.onDemandPullPolicy = testOnDemandPullPolicy{name: true}
+
+	dbUpdateChan := make(chan dbUpdateJob, 1)
+	copyChan := make(chan copyBlocksState, 1)
+	scanChan := make(chan string, 1)
+	snap := fsetSnapshot(t, f.fset)
+	defer snap.Release()
+
+	changed, _, _, err := f.processNeeded(snap, dbUpdateChan, copyChan, scanChan)
+	must(t, err)
+	if changed != 1 {
+		t.Fatalf("expected pinned file to count as processed, got %d", changed)
+	}
+	if len(f.tempPullErrors) != 1 {
+		t.Fatalf("expected pinned file to be processed by puller, got pull errors %v", f.tempPullErrors)
+	}
+	if _, ok := f.tempPullErrors[name]; !ok {
+		t.Fatalf("expected pinned file pull error for %q, got %v", name, f.tempPullErrors)
+	}
+}
+
+func TestDeleteIntentPolicyMarksExternalCleanupAsMustRescan(t *testing.T) {
+	m, f, wcfgCancel := setupSendReceiveFolder(t)
+	defer cleanupSRFolder(f, m, wcfgCancel)
+
+	name := "locally-evicted.txt"
+	fd, err := f.mtimefs.Create(name)
+	must(t, err)
+	_, err = fd.Write([]byte("content"))
+	must(t, err)
+	must(t, fd.Close())
+	must(t, f.scanSubdirs(nil))
+
+	f.deleteIntentPolicy = testDeleteIntentPolicy{}
+	must(t, f.mtimefs.Remove(name))
+	must(t, f.scanSubdirs(nil))
+
+	file, ok := m.testCurrentFolderFile(f.ID, name)
+	if !ok {
+		t.Fatal("file missing from local index")
+	}
+	if file.IsDeleted() {
+		t.Fatal("external cleanup without delete intent became a delete")
+	}
+	if !file.MustRescan() {
+		t.Fatal("external cleanup without delete intent was not marked must-rescan")
+	}
+}
+
+func TestDeleteIntentPolicyAllowsExplicitDelete(t *testing.T) {
+	m, f, wcfgCancel := setupSendReceiveFolder(t)
+	defer cleanupSRFolder(f, m, wcfgCancel)
+
+	name := "explicit-delete.txt"
+	fd, err := f.mtimefs.Create(name)
+	must(t, err)
+	_, err = fd.Write([]byte("content"))
+	must(t, err)
+	must(t, fd.Close())
+	must(t, f.scanSubdirs(nil))
+
+	f.deleteIntentPolicy = testDeleteIntentPolicy{name: true}
+	must(t, f.mtimefs.Remove(name))
+	must(t, f.scanSubdirs(nil))
+
+	file, ok := m.testCurrentFolderFile(f.ID, name)
+	if !ok {
+		t.Fatal("file missing from local index")
+	}
+	if !file.IsDeleted() {
+		t.Fatal("explicit delete intent did not create a delete")
 	}
 }
 

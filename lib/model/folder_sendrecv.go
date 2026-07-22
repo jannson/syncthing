@@ -39,6 +39,7 @@ var (
 
 func init() {
 	folderFactories[config.FolderTypeSendReceive] = newSendReceiveFolder
+	folderFactories[config.FolderTypeOnDemandSendReceive] = newSendReceiveFolder
 }
 
 // A pullBlockState is passed to the puller routine for each block that needs
@@ -388,6 +389,10 @@ func (f *sendReceiveFolder) processNeeded(snap *db.Snapshot, dbUpdateChan chan<-
 				// copy.
 				f.shortcutFile(file, curFile, dbUpdateChan)
 			} else {
+				if f.onDemandPullPolicy != nil && !f.onDemandPullPolicy.ShouldPull(file.Name) {
+					changed--
+					return true
+				}
 				// Queue files for processing after directories and symlinks.
 				f.queue.Push(file.Name, file.Size, file.ModTime())
 			}

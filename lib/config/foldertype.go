@@ -16,6 +16,8 @@ func (t FolderType) String() string {
 		return "receiveonly"
 	case FolderTypeReceiveEncrypted:
 		return "receiveencrypted"
+	case FolderTypeOnDemandSendReceive:
+		return "ondemandsendreceive"
 	default:
 		return "unknown"
 	}
@@ -35,6 +37,8 @@ func (t *FolderType) UnmarshalText(bs []byte) error {
 		*t = FolderTypeReceiveOnly
 	case "receiveencrypted":
 		*t = FolderTypeReceiveEncrypted
+	case "ondemandsendreceive":
+		*t = FolderTypeOnDemandSendReceive
 	default:
 		*t = FolderTypeSendReceive
 	}

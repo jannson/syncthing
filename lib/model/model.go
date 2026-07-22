@@ -85,6 +85,8 @@ type Model interface {
 	Override(folder string)
 	Revert(folder string)
 	BringToFront(folder, file string)
+	OnDemandPin(folder, file string) string
+	OnDemandPinStatus(folder, file string) string
 	LoadIgnores(folder string) ([]string, []string, error)
 	CurrentIgnores(folder string) ([]string, []string, error)
 	SetIgnores(folder string, content []string) error
@@ -132,6 +134,7 @@ type model struct {
 	// constant or concurrency safe fields
 	finder          *db.BlockFinder
 	progressEmitter *ProgressEmitter
+	onDemandPins    *onDemandPinRegistry
 	shortID         protocol.ShortID
 	// globalRequestLimiter limits the amount of data in concurrent incoming
 	// requests
@@ -230,6 +233,7 @@ func NewModel(cfg config.Wrapper,
 		// constant or concurrency safe fields
 		finder:               db.NewBlockFinder(ldb),
 		progressEmitter:      NewProgressEmitter(cfg, evLogger),
+		onDemandPins:         newOnDemandPinRegistry(),
 		shortID:              id.Short(),
 		globalRequestLimiter: newByteSemaphore(1024 * cfg.Options().MaxConcurrentIncomingRequestKiB()),
 		folderIOLimiter:      newByteSemaphore(cfg.Options().MaxFolderConcurrency()),

@@ -66,6 +66,9 @@ func GetGuiListener(network, localAddr string) (net.Listener, error) {
 }
 
 func OnLocalFolderMissing(localId, remoteId protocol.DeviceID, remoteFolderId string) {
+	if appMgr == nil {
+		return
+	}
 	appMgr.OnLocalFolderMissing(localId, remoteId, remoteFolderId)
 }
 

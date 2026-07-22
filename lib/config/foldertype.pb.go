@@ -24,10 +24,11 @@ const _ = proto.GoGoProtoPackageIsVersion3 // please upgrade the proto package
 type FolderType int32
 
 const (
-	FolderTypeSendReceive      FolderType = 0
-	FolderTypeSendOnly         FolderType = 1
-	FolderTypeReceiveOnly      FolderType = 2
-	FolderTypeReceiveEncrypted FolderType = 3
+	FolderTypeSendReceive         FolderType = 0
+	FolderTypeSendOnly            FolderType = 1
+	FolderTypeReceiveOnly         FolderType = 2
+	FolderTypeReceiveEncrypted    FolderType = 3
+	FolderTypeOnDemandSendReceive FolderType = 4
 )
 
 var FolderType_name = map[int32]string{
@@ -35,13 +36,15 @@ var FolderType_name = map[int32]string{
 	1: "FOLDER_TYPE_SEND_ONLY",
 	2: "FOLDER_TYPE_RECEIVE_ONLY",
 	3: "FOLDER_TYPE_RECEIVE_ENCRYPTED",
+	4: "FOLDER_TYPE_ON_DEMAND_SEND_RECEIVE",
 }
 
 var FolderType_value = map[string]int32{
-	"FOLDER_TYPE_SEND_RECEIVE":      0,
-	"FOLDER_TYPE_SEND_ONLY":         1,
-	"FOLDER_TYPE_RECEIVE_ONLY":      2,
-	"FOLDER_TYPE_RECEIVE_ENCRYPTED": 3,
+	"FOLDER_TYPE_SEND_RECEIVE":           0,
+	"FOLDER_TYPE_SEND_ONLY":              1,
+	"FOLDER_TYPE_RECEIVE_ONLY":           2,
+	"FOLDER_TYPE_RECEIVE_ENCRYPTED":      3,
+	"FOLDER_TYPE_ON_DEMAND_SEND_RECEIVE": 4,
 }
 
 func (FolderType) EnumDescriptor() ([]byte, []int) {

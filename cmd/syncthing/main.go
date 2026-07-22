@@ -455,7 +455,11 @@ func generate(generateDir string, noDefaultFolder bool) error {
 		l.Warnln("Config exists; will not overwrite.")
 		return nil
 	}
-	cfg, err := syncthing.DefaultConfig(cfgFile, myID, events.NoopLogger, noDefaultFolder)
+	locDirs, err := locations.CreateLocations(locations.GetBaseDir(locations.UserHomeBaseDir), dir, dir)
+	if err != nil {
+		return err
+	}
+	cfg, err := syncthing.DefaultConfig(cfgFile, myID, events.NoopLogger, noDefaultFolder, locDirs)
 	if err != nil {
 		return err
 	}
@@ -570,11 +574,14 @@ func syncthingMain(options serveOptions) {
 	// early etc. will have it available.
 	l.Infoln(build.LongVersion)
 
+	locDirs, err := currentLocationDirs()
+	if err != nil {
+		l.Warnln("Failed to initialize locations:", err)
+		os.Exit(1)
+	}
+
 	// Ensure that we have a certificate and key.
-	cert, err := syncthing.LoadOrGenerateCertificate(
-		locations.Get(locations.CertFile),
-		locations.Get(locations.KeyFile),
-	)
+	cert, err := syncthing.LoadOrGenerateCertificate(locDirs)
 	if err != nil {
 		l.Warnln("Failed to load/generate certificate:", err)
 		os.Exit(1)
@@ -592,7 +599,7 @@ func syncthingMain(options serveOptions) {
 	evLogger := events.NewLogger()
 	earlyService.Add(evLogger)
 
-	cfgWrapper, err := syncthing.LoadConfigAtStartup(locations.Get(locations.ConfigFile), cert, evLogger, options.AllowNewerConfig, options.NoDefaultFolder)
+	cfgWrapper, err := syncthing.LoadConfigAtStartup(locDirs.Get(locations.ConfigFile), cert, evLogger, options.AllowNewerConfig, options.NoDefaultFolder, locDirs)
 	if err != nil {
 		l.Warnln("Failed to initialize config:", err)
 		os.Exit(svcutil.ExitError.AsInt())
@@ -616,7 +623,7 @@ func syncthingMain(options serveOptions) {
 		})
 	}
 
-	dbFile := locations.Get(locations.Database)
+	dbFile := locDirs.Get(locations.Database)
 	ldb, err := syncthing.OpenDBBackend(dbFile, cfgWrapper.Options().DatabaseTuning)
 	if err != nil {
 		l.Warnln("Error opening database:", err)
@@ -676,7 +683,7 @@ func syncthingMain(options serveOptions) {
 		appOpts.DBIndirectGCInterval = dur
 	}
 
-	app, err := syncthing.New(cfgWrapper, ldb, evLogger, cert, appOpts)
+	app, err := syncthing.New(cfgWrapper, ldb, evLogger, cert, appOpts, locDirs)
 	if err != nil {
 		l.Warnln("Failed to start Syncthing:", err)
 		os.Exit(svcutil.ExitError.AsInt())
@@ -757,10 +764,22 @@ func loadOrDefaultConfig(myID protocol.DeviceID, evLogger events.Logger, noDefau
 	cfg, _, err := config.Load(cfgFile, myID, evLogger)
 
 	if err != nil {
-		cfg, err = syncthing.DefaultConfig(cfgFile, myID, evLogger, noDefaultFolder)
+		locDirs, locErr := currentLocationDirs()
+		if locErr != nil {
+			return nil, locErr
+		}
+		cfg, err = syncthing.DefaultConfig(cfgFile, myID, evLogger, noDefaultFolder, locDirs)
 	}
 
 	return cfg, err
+}
+
+func currentLocationDirs() (*locations.LocationDirs, error) {
+	return locations.CreateLocations(
+		locations.GetBaseDir(locations.UserHomeBaseDir),
+		locations.GetBaseDir(locations.ConfigBaseDir),
+		locations.GetBaseDir(locations.DataBaseDir),
+	)
 }
 
 func auditWriter(auditFile string) io.Writer {
