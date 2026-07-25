@@ -76,6 +76,27 @@ func TestOnDemandPinModelMethods(t *testing.T) {
 	}
 }
 
+func TestOnDemandPinSchedulesFolderPull(t *testing.T) {
+	name := "remote-only.txt"
+	m, f, wcfgCancel := setupOnDemandSendReceiveFolder(t)
+	defer cleanupSRFolder(f, m, wcfgCancel)
+
+	select {
+	case <-f.pullScheduled:
+	default:
+	}
+
+	if state := m.OnDemandPin(f.ID, name); state != "pinned" {
+		t.Fatalf("OnDemandPin() = %q, want %q", state, "pinned")
+	}
+
+	select {
+	case <-f.pullScheduled:
+	default:
+		t.Fatal("expected on-demand pin to schedule folder pull")
+	}
+}
+
 func TestOnDemandPinModelMethodsNilSafe(t *testing.T) {
 	var m *model
 	if state := m.OnDemandPin("default", "remote-only.txt"); state != "unknown" {

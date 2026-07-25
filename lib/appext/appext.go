@@ -36,6 +36,9 @@ type Conn interface {
 var appMgr Manager
 
 func Dial(ctx context.Context, localAddr string, deviceId protocol.DeviceID, uri *url.URL) (net.Conn, error) {
+	if appMgr == nil {
+		return nil, ErrNext
+	}
 	return appMgr.Dial(ctx, localAddr, deviceId, uri)
 }
 
@@ -54,14 +57,23 @@ func GetDeviceID(state *tls.ConnectionState) (protocol.DeviceID, error) {
 }
 
 func ServerConns(linkHost string) <-chan Conn {
+	if appMgr == nil {
+		return nil
+	}
 	return appMgr.ServerConns(linkHost)
 }
 
 func SetGuiHandler(localAddr string, guiHandle GuiHandler) {
+	if appMgr == nil {
+		return
+	}
 	appMgr.SetGuiHandler(localAddr, guiHandle)
 }
 
 func GetGuiListener(network, localAddr string) (net.Listener, error) {
+	if appMgr == nil {
+		return nil, ErrNext
+	}
 	return appMgr.GetGuiListener(network, localAddr)
 }
 
