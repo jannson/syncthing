@@ -121,6 +121,14 @@ func (m *model) OnDemandPin(folder, file string) string {
 	}
 
 	m.onDemandPins.Pin(folder, file)
+	if m.folderRunners != nil {
+		m.fmut.RLock()
+		runner := m.folderRunners[folder]
+		m.fmut.RUnlock()
+		if runner != nil {
+			runner.SchedulePull()
+		}
+	}
 	return m.onDemandPins.Status(folder, file).String()
 }
 
