@@ -38,6 +38,35 @@ func init() {
 	device4, _ = protocol.DeviceIDFromString("P56IOI7-MZJNU2Y-IQGDREY-DM2MGTI-MGL3BXN-PQ6W5BM-TBBZ4TJ-XZWICQ2")
 }
 
+func TestFolderPrepareClearsWhitespaceEncryptionPassword(t *testing.T) {
+	folder := FolderConfiguration{
+		Devices: []FolderDeviceConfiguration{
+			{DeviceID: device1, EncryptionPassword: "\n      "},
+			{DeviceID: device2, EncryptionPassword: "keep-secret"},
+		},
+	}
+	folder.prepare(device3, map[protocol.DeviceID]bool{
+		device1: true,
+		device2: true,
+		device3: true,
+	})
+
+	device, ok := folder.Device(device1)
+	if !ok {
+		t.Fatalf("expected device1 in folder")
+	}
+	if device.EncryptionPassword != "" {
+		t.Fatalf("whitespace encryption password = %q, want empty", device.EncryptionPassword)
+	}
+	device, ok = folder.Device(device2)
+	if !ok {
+		t.Fatalf("expected device2 in folder")
+	}
+	if device.EncryptionPassword != "keep-secret" {
+		t.Fatalf("non-empty encryption password = %q, want keep-secret", device.EncryptionPassword)
+	}
+}
+
 func TestDefaultValues(t *testing.T) {
 	size, err := ParseSize("1%")
 	if err != nil {

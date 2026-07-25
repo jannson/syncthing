@@ -177,6 +177,11 @@ func (f *FolderConfiguration) prepare(myID protocol.DeviceID, existingDevices ma
 	f.Devices = ensureExistingDevices(f.Devices, existingDevices)
 	f.Devices = ensureNoDuplicateFolderDevices(f.Devices)
 	f.Devices = ensureDevicePresent(f.Devices, myID)
+	for i := range f.Devices {
+		if strings.TrimSpace(f.Devices[i].EncryptionPassword) == "" {
+			f.Devices[i].EncryptionPassword = ""
+		}
+	}
 
 	sort.Slice(f.Devices, func(a, b int) bool {
 		return f.Devices[a].DeviceID.Compare(f.Devices[b].DeviceID) == -1
