@@ -7,8 +7,11 @@
 package model
 
 import (
+	"errors"
 	"path"
 	"sync"
+
+	"github.com/syncthing/syncthing/lib/config"
 )
 
 type onDemandPinStatus int
@@ -115,6 +118,66 @@ func (p onDemandFolderPinPolicy) ShouldPull(name string) bool {
 	return p.registry.Status(p.folder, name) == onDemandPinStatusPinned
 }
 
+type onDemandDeleteIntentRegistry struct {
+	mut     sync.Mutex
+	intents map[string]map[string]struct{}
+}
+
+func newOnDemandDeleteIntentRegistry() *onDemandDeleteIntentRegistry {
+	return &onDemandDeleteIntentRegistry{
+		intents: make(map[string]map[string]struct{}),
+	}
+}
+
+func (r *onDemandDeleteIntentRegistry) Add(folder, name string) {
+	if r == nil || folder == "" || name == "" {
+		return
+	}
+	name = path.Clean(name)
+
+	r.mut.Lock()
+	defer r.mut.Unlock()
+
+	folderIntents, ok := r.intents[folder]
+	if !ok {
+		folderIntents = make(map[string]struct{})
+		r.intents[folder] = folderIntents
+	}
+	folderIntents[name] = struct{}{}
+}
+
+func (r *onDemandDeleteIntentRegistry) folderPolicy(folder string) deleteIntentPolicy {
+	return onDemandFolderDeleteIntentPolicy{registry: r, folder: folder}
+}
+
+type onDemandFolderDeleteIntentPolicy struct {
+	registry *onDemandDeleteIntentRegistry
+	folder   string
+}
+
+func (p onDemandFolderDeleteIntentPolicy) ShouldDelete(name string) bool {
+	if p.registry == nil || p.folder == "" || name == "" {
+		return false
+	}
+	name = path.Clean(name)
+
+	p.registry.mut.Lock()
+	defer p.registry.mut.Unlock()
+
+	folderIntents, ok := p.registry.intents[p.folder]
+	if !ok {
+		return false
+	}
+	if _, ok := folderIntents[name]; !ok {
+		return false
+	}
+	delete(folderIntents, name)
+	if len(folderIntents) == 0 {
+		delete(p.registry.intents, p.folder)
+	}
+	return true
+}
+
 func (m *model) OnDemandPin(folder, file string) string {
 	if m == nil || m.onDemandPins == nil {
 		return onDemandPinStatusUnknown.String()
@@ -138,4 +201,62 @@ func (m *model) OnDemandPinStatus(folder, file string) string {
 	}
 
 	return m.onDemandPins.Status(folder, file).String()
+}
+
+func (m *model) OnDemandEvictLocal(folder, file string) (string, error) {
+	cfg, sr, err := m.onDemandFolder(folder)
+	if err != nil {
+		return "unknown", err
+	}
+	name := path.Clean(file)
+	if name == "" || name == "." {
+		return "unknown", errors.New("file path is required")
+	}
+	if err := cfg.Filesystem().Remove(name); err != nil {
+		return "unknown", err
+	}
+	if err := sr.scanSubdirs([]string{name}); err != nil {
+		return "unknown", err
+	}
+	return "evicted", nil
+}
+
+func (m *model) OnDemandNotifyDeleted(folder, file string) (string, error) {
+	_, sr, err := m.onDemandFolder(folder)
+	if err != nil {
+		return "unknown", err
+	}
+	name := path.Clean(file)
+	if name == "" || name == "." {
+		return "unknown", errors.New("file path is required")
+	}
+	if m.onDemandDeletes == nil {
+		return "unknown", errors.New("on-demand delete intent registry is not configured")
+	}
+	m.onDemandDeletes.Add(folder, name)
+	if err := sr.scanSubdirs([]string{name}); err != nil {
+		return "unknown", err
+	}
+	return "deleteIntentRegistered", nil
+}
+
+func (m *model) onDemandFolder(folder string) (config.FolderConfiguration, *sendReceiveFolder, error) {
+	if m == nil {
+		return config.FolderConfiguration{}, nil, errors.New("model is nil")
+	}
+	m.fmut.RLock()
+	cfg, ok := m.folderCfgs[folder]
+	runner := m.folderRunners[folder]
+	m.fmut.RUnlock()
+	if !ok {
+		return config.FolderConfiguration{}, nil, ErrFolderMissing
+	}
+	if cfg.Type != config.FolderTypeOnDemandSendReceive {
+		return config.FolderConfiguration{}, nil, errors.New("operation requires an on-demand send-receive folder")
+	}
+	sr, ok := runner.(*sendReceiveFolder)
+	if !ok {
+		return config.FolderConfiguration{}, nil, errors.New("operation requires a send-receive folder runner")
+	}
+	return cfg, sr, nil
 }

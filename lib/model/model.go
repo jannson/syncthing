@@ -87,6 +87,9 @@ type Model interface {
 	BringToFront(folder, file string)
 	OnDemandPin(folder, file string) string
 	OnDemandPinStatus(folder, file string) string
+	OnDemandEvictLocal(folder, file string) (string, error)
+	OnDemandNotifyDeleted(folder, file string) (string, error)
+	OnDemandMarkMaterialized(folder, file string) (string, error)
 	LoadIgnores(folder string) ([]string, []string, error)
 	CurrentIgnores(folder string) ([]string, []string, error)
 	SetIgnores(folder string, content []string) error
@@ -135,6 +138,7 @@ type model struct {
 	finder          *db.BlockFinder
 	progressEmitter *ProgressEmitter
 	onDemandPins    *onDemandPinRegistry
+	onDemandDeletes *onDemandDeleteIntentRegistry
 	shortID         protocol.ShortID
 	// globalRequestLimiter limits the amount of data in concurrent incoming
 	// requests
@@ -234,6 +238,7 @@ func NewModel(cfg config.Wrapper,
 		finder:               db.NewBlockFinder(ldb),
 		progressEmitter:      NewProgressEmitter(cfg, evLogger),
 		onDemandPins:         newOnDemandPinRegistry(),
+		onDemandDeletes:      newOnDemandDeleteIntentRegistry(),
 		shortID:              id.Short(),
 		globalRequestLimiter: newByteSemaphore(1024 * cfg.Options().MaxConcurrentIncomingRequestKiB()),
 		folderIOLimiter:      newByteSemaphore(cfg.Options().MaxFolderConcurrency()),
@@ -2076,6 +2081,75 @@ func (m *model) CurrentGlobalFile(folder string, file string) (protocol.FileInfo
 	f, ok := snap.GetGlobal(file)
 	snap.Release()
 	return f, ok, nil
+}
+
+func (m *model) OnDemandMarkMaterialized(folder, file string) (string, error) {
+	if m == nil {
+		return onDemandPinStatusUnknown.String(), errors.New("model is nil")
+	}
+
+	m.fmut.RLock()
+	runner, runnerOK := m.folderRunners[folder]
+	cfg, cfgOK := m.folderCfgs[folder]
+	m.fmut.RUnlock()
+	if !runnerOK || !cfgOK {
+		return onDemandPinStatusUnknown.String(), ErrFolderMissing
+	}
+	sr, ok := runner.(*sendReceiveFolder)
+	if !ok {
+		return onDemandPinStatusUnknown.String(), errors.New("on-demand materialization requires a send-receive folder")
+	}
+	if cfg.Type != config.FolderTypeOnDemandSendReceive {
+		return onDemandPinStatusUnknown.String(), errors.New("on-demand materialization requires an on-demand send-receive folder")
+	}
+
+	global, ok, err := m.CurrentGlobalFile(folder, file)
+	if err != nil {
+		return onDemandPinStatusUnknown.String(), err
+	}
+	if !ok {
+		return onDemandPinStatusUnknown.String(), errors.New("global file metadata is missing")
+	}
+	if global.IsDeleted() || global.IsInvalid() || global.IsDirectory() || global.IsSymlink() {
+		return onDemandPinStatusUnknown.String(), errors.New("global file metadata is not a materializable regular file")
+	}
+
+	info, err := cfg.Filesystem().Lstat(file)
+	if err != nil {
+		return onDemandPinStatusUnknown.String(), err
+	}
+	if info.IsDir() {
+		return onDemandPinStatusUnknown.String(), errors.New("materialized path is a directory")
+	}
+	if info.Size() != global.Size {
+		return onDemandPinStatusUnknown.String(), fmt.Errorf("materialized file size mismatch %d != %d", info.Size(), global.Size)
+	}
+
+	blocks, err := scanner.HashFile(context.Background(), cfg.Filesystem(), file, global.BlockSize(), nil, true)
+	if err != nil {
+		return onDemandPinStatusUnknown.String(), err
+	}
+	if !sameBlockHashes(blocks, global.Blocks) {
+		return onDemandPinStatusUnknown.String(), errors.New("materialized file block hashes do not match global metadata")
+	}
+
+	sr.updateLocalsFromPulling([]protocol.FileInfo{global})
+	if m.onDemandPins != nil {
+		m.onDemandPins.setStatus(folder, file, onDemandPinStatusAvailable)
+	}
+	return onDemandPinStatusAvailable.String(), nil
+}
+
+func sameBlockHashes(a, b []protocol.BlockInfo) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].Offset != b[i].Offset || a[i].Size != b[i].Size || !bytes.Equal(a[i].Hash, b[i].Hash) {
+			return false
+		}
+	}
+	return true
 }
 
 func (m *model) GetMtimeMapping(folder string, file string) (fs.MtimeMapping, error) {

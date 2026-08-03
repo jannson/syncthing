@@ -7,11 +7,13 @@
 package model
 
 import (
+	"bytes"
 	"context"
 	"testing"
 
 	"github.com/syncthing/syncthing/lib/config"
 	"github.com/syncthing/syncthing/lib/protocol"
+	"github.com/syncthing/syncthing/lib/scanner"
 )
 
 func TestOnDemandPinRegistryStatusAndPullPolicy(t *testing.T) {
@@ -97,6 +99,74 @@ func TestOnDemandPinSchedulesFolderPull(t *testing.T) {
 	}
 }
 
+func TestOnDemandMarkMaterializedUpdatesLocalMetadataAsRemoteChange(t *testing.T) {
+	name := "materialized.txt"
+	content := []byte("materialized remote bytes")
+	m, f, wcfgCancel := setupOnDemandSendReceiveFolder(t)
+	defer cleanupSRFolder(f, m, wcfgCancel)
+
+	writeOnDemandMaterializedFile(t, f, name, content)
+	remote := remoteFileInfo(t, f, name, content, device1.Short())
+	must(t, m.Index(device1, f.ID, []protocol.FileInfo{remote}))
+	m.onDemandPins.Pin(f.ID, name)
+
+	state, err := m.OnDemandMarkMaterialized(f.ID, name)
+	must(t, err)
+	if state != onDemandPinStatusAvailable.String() {
+		t.Fatalf("state = %q, want available", state)
+	}
+	if pinState := m.OnDemandPinStatus(f.ID, name); pinState != onDemandPinStatusAvailable.String() {
+		t.Fatalf("pin state = %q, want available", pinState)
+	}
+	local, ok := m.testCurrentFolderFile(f.ID, name)
+	if !ok {
+		t.Fatal("local metadata missing after mark materialized")
+	}
+	if local.Version.Compare(remote.Version) != protocol.Equal || local.Sequence == 0 || !sameBlockHashes(local.Blocks, remote.Blocks) {
+		t.Fatalf("local = %#v, remote = %#v", local, remote)
+	}
+}
+
+func TestOnDemandMarkMaterializedRejectsMismatchedBytes(t *testing.T) {
+	name := "materialized-mismatch.txt"
+	content := []byte("expected remote bytes")
+	m, f, wcfgCancel := setupOnDemandSendReceiveFolder(t)
+	defer cleanupSRFolder(f, m, wcfgCancel)
+
+	writeOnDemandMaterializedFile(t, f, name, []byte("different local bytes"))
+	remote := remoteFileInfo(t, f, name, content, device1.Short())
+	must(t, m.Index(device1, f.ID, []protocol.FileInfo{remote}))
+
+	if state, err := m.OnDemandMarkMaterialized(f.ID, name); err == nil || state != onDemandPinStatusUnknown.String() {
+		t.Fatalf("OnDemandMarkMaterialized() state=%q err=%v, want mismatch error", state, err)
+	}
+	if local, ok := m.testCurrentFolderFile(f.ID, name); ok && local.Version.Compare(remote.Version) == protocol.Equal {
+		t.Fatalf("mismatched bytes updated local metadata: %#v", local)
+	}
+}
+
+func writeOnDemandMaterializedFile(t *testing.T, f *sendReceiveFolder, name string, content []byte) {
+	t.Helper()
+	fd, err := f.mtimefs.Create(name)
+	must(t, err)
+	_, err = fd.Write(content)
+	must(t, err)
+	must(t, fd.Close())
+}
+
+func remoteFileInfo(t *testing.T, f *sendReceiveFolder, name string, content []byte, device protocol.ShortID) protocol.FileInfo {
+	t.Helper()
+	blocks, err := scanner.Blocks(context.Background(), bytes.NewReader(content), protocol.MinBlockSize, int64(len(content)), nil, true)
+	must(t, err)
+	return protocol.FileInfo{
+		Name:    name,
+		Type:    protocol.FileInfoTypeFile,
+		Size:    int64(len(content)),
+		Blocks:  blocks,
+		Version: protocol.Vector{}.Update(device),
+	}
+}
+
 func TestOnDemandPinModelMethodsNilSafe(t *testing.T) {
 	var m *model
 	if state := m.OnDemandPin("default", "remote-only.txt"); state != "unknown" {
@@ -106,6 +176,55 @@ func TestOnDemandPinModelMethodsNilSafe(t *testing.T) {
 	m = &model{}
 	if state := m.OnDemandPinStatus("default", "remote-only.txt"); state != "unknown" {
 		t.Fatalf("OnDemandPinStatus() = %q, want %q", state, "unknown")
+	}
+}
+
+func TestOnDemandEvictLocalRemovesBytesAndKeepsMetadata(t *testing.T) {
+	m, f, wcfgCancel := setupOnDemandSendReceiveFolder(t)
+	defer cleanupSRFolder(f, m, wcfgCancel)
+
+	name := "evict-local.txt"
+	writeOnDemandMaterializedFile(t, f, name, []byte("content"))
+	must(t, f.scanSubdirs(nil))
+
+	state, err := m.OnDemandEvictLocal(f.ID, name)
+	if err != nil || state != "evicted" {
+		t.Fatalf("OnDemandEvictLocal() state=%q err=%v", state, err)
+	}
+	if _, err := f.mtimefs.Lstat(name); err == nil {
+		t.Fatal("evicted file bytes still exist")
+	}
+	file, ok := m.testCurrentFolderFile(f.ID, name)
+	if !ok {
+		t.Fatal("file missing from local index")
+	}
+	if file.IsDeleted() {
+		t.Fatal("local eviction became a delete")
+	}
+	if !file.MustRescan() {
+		t.Fatal("local eviction was not marked must-rescan")
+	}
+}
+
+func TestOnDemandNotifyDeletedAllowsExplicitDelete(t *testing.T) {
+	m, f, wcfgCancel := setupOnDemandSendReceiveFolder(t)
+	defer cleanupSRFolder(f, m, wcfgCancel)
+
+	name := "delete-remote.txt"
+	writeOnDemandMaterializedFile(t, f, name, []byte("content"))
+	must(t, f.scanSubdirs(nil))
+	must(t, f.mtimefs.Remove(name))
+
+	state, err := m.OnDemandNotifyDeleted(f.ID, name)
+	if err != nil || state != "deleteIntentRegistered" {
+		t.Fatalf("OnDemandNotifyDeleted() state=%q err=%v", state, err)
+	}
+	file, ok := m.testCurrentFolderFile(f.ID, name)
+	if !ok {
+		t.Fatal("file missing from local index")
+	}
+	if !file.IsDeleted() {
+		t.Fatal("explicit delete intent did not become a delete")
 	}
 }
 

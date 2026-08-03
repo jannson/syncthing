@@ -378,6 +378,34 @@ type Model struct {
 	onHelloReturnsOnCall map[int]struct {
 		result1 error
 	}
+	OnDemandEvictLocalStub        func(string, string) (string, error)
+	onDemandEvictLocalMutex       sync.RWMutex
+	onDemandEvictLocalArgsForCall []struct {
+		arg1 string
+		arg2 string
+	}
+	onDemandEvictLocalReturns struct {
+		result1 string
+		result2 error
+	}
+	onDemandEvictLocalReturnsOnCall map[int]struct {
+		result1 string
+		result2 error
+	}
+	OnDemandNotifyDeletedStub        func(string, string) (string, error)
+	onDemandNotifyDeletedMutex       sync.RWMutex
+	onDemandNotifyDeletedArgsForCall []struct {
+		arg1 string
+		arg2 string
+	}
+	onDemandNotifyDeletedReturns struct {
+		result1 string
+		result2 error
+	}
+	onDemandNotifyDeletedReturnsOnCall map[int]struct {
+		result1 string
+		result2 error
+	}
 	OnDemandPinStub        func(string, string) string
 	onDemandPinMutex       sync.RWMutex
 	onDemandPinArgsForCall []struct {
@@ -389,6 +417,20 @@ type Model struct {
 	}
 	onDemandPinReturnsOnCall map[int]struct {
 		result1 string
+	}
+	OnDemandMarkMaterializedStub        func(string, string) (string, error)
+	onDemandMarkMaterializedMutex       sync.RWMutex
+	onDemandMarkMaterializedArgsForCall []struct {
+		arg1 string
+		arg2 string
+	}
+	onDemandMarkMaterializedReturns struct {
+		result1 string
+		result2 error
+	}
+	onDemandMarkMaterializedReturnsOnCall map[int]struct {
+		result1 string
+		result2 error
 	}
 	OnDemandPinStatusStub        func(string, string) string
 	onDemandPinStatusMutex       sync.RWMutex
@@ -2319,6 +2361,201 @@ func (fake *Model) OnHelloReturnsOnCall(i int, result1 error) {
 	}{result1}
 }
 
+func (fake *Model) OnDemandEvictLocal(arg1 string, arg2 string) (string, error) {
+	fake.onDemandEvictLocalMutex.Lock()
+	ret, specificReturn := fake.onDemandEvictLocalReturnsOnCall[len(fake.onDemandEvictLocalArgsForCall)]
+	fake.onDemandEvictLocalArgsForCall = append(fake.onDemandEvictLocalArgsForCall, struct {
+		arg1 string
+		arg2 string
+	}{arg1, arg2})
+	stub := fake.OnDemandEvictLocalStub
+	fakeReturns := fake.onDemandEvictLocalReturns
+	fake.recordInvocation("OnDemandEvictLocal", []interface{}{arg1, arg2})
+	fake.onDemandEvictLocalMutex.Unlock()
+	if stub != nil {
+		return stub(arg1, arg2)
+	}
+	if specificReturn {
+		return ret.result1, ret.result2
+	}
+	return fakeReturns.result1, fakeReturns.result2
+}
+
+func (fake *Model) OnDemandEvictLocalCallCount() int {
+	fake.onDemandEvictLocalMutex.RLock()
+	defer fake.onDemandEvictLocalMutex.RUnlock()
+	return len(fake.onDemandEvictLocalArgsForCall)
+}
+
+func (fake *Model) OnDemandEvictLocalCalls(stub func(string, string) (string, error)) {
+	fake.onDemandEvictLocalMutex.Lock()
+	defer fake.onDemandEvictLocalMutex.Unlock()
+	fake.OnDemandEvictLocalStub = stub
+}
+
+func (fake *Model) OnDemandEvictLocalArgsForCall(i int) (string, string) {
+	fake.onDemandEvictLocalMutex.RLock()
+	defer fake.onDemandEvictLocalMutex.RUnlock()
+	argsForCall := fake.onDemandEvictLocalArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2
+}
+
+func (fake *Model) OnDemandEvictLocalReturns(result1 string, result2 error) {
+	fake.onDemandEvictLocalMutex.Lock()
+	defer fake.onDemandEvictLocalMutex.Unlock()
+	fake.OnDemandEvictLocalStub = nil
+	fake.onDemandEvictLocalReturns = struct {
+		result1 string
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *Model) OnDemandEvictLocalReturnsOnCall(i int, result1 string, result2 error) {
+	fake.onDemandEvictLocalMutex.Lock()
+	defer fake.onDemandEvictLocalMutex.Unlock()
+	fake.OnDemandEvictLocalStub = nil
+	if fake.onDemandEvictLocalReturnsOnCall == nil {
+		fake.onDemandEvictLocalReturnsOnCall = make(map[int]struct {
+			result1 string
+			result2 error
+		})
+	}
+	fake.onDemandEvictLocalReturnsOnCall[i] = struct {
+		result1 string
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *Model) OnDemandMarkMaterialized(arg1 string, arg2 string) (string, error) {
+	fake.onDemandMarkMaterializedMutex.Lock()
+	ret, specificReturn := fake.onDemandMarkMaterializedReturnsOnCall[len(fake.onDemandMarkMaterializedArgsForCall)]
+	fake.onDemandMarkMaterializedArgsForCall = append(fake.onDemandMarkMaterializedArgsForCall, struct {
+		arg1 string
+		arg2 string
+	}{arg1, arg2})
+	stub := fake.OnDemandMarkMaterializedStub
+	fakeReturns := fake.onDemandMarkMaterializedReturns
+	fake.recordInvocation("OnDemandMarkMaterialized", []interface{}{arg1, arg2})
+	fake.onDemandMarkMaterializedMutex.Unlock()
+	if stub != nil {
+		return stub(arg1, arg2)
+	}
+	if specificReturn {
+		return ret.result1, ret.result2
+	}
+	return fakeReturns.result1, fakeReturns.result2
+}
+
+func (fake *Model) OnDemandMarkMaterializedCallCount() int {
+	fake.onDemandMarkMaterializedMutex.RLock()
+	defer fake.onDemandMarkMaterializedMutex.RUnlock()
+	return len(fake.onDemandMarkMaterializedArgsForCall)
+}
+
+func (fake *Model) OnDemandMarkMaterializedCalls(stub func(string, string) (string, error)) {
+	fake.onDemandMarkMaterializedMutex.Lock()
+	defer fake.onDemandMarkMaterializedMutex.Unlock()
+	fake.OnDemandMarkMaterializedStub = stub
+}
+
+func (fake *Model) OnDemandMarkMaterializedArgsForCall(i int) (string, string) {
+	fake.onDemandMarkMaterializedMutex.RLock()
+	defer fake.onDemandMarkMaterializedMutex.RUnlock()
+	argsForCall := fake.onDemandMarkMaterializedArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2
+}
+
+func (fake *Model) OnDemandMarkMaterializedReturns(result1 string, result2 error) {
+	fake.onDemandMarkMaterializedMutex.Lock()
+	defer fake.onDemandMarkMaterializedMutex.Unlock()
+	fake.OnDemandMarkMaterializedStub = nil
+	fake.onDemandMarkMaterializedReturns = struct {
+		result1 string
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *Model) OnDemandMarkMaterializedReturnsOnCall(i int, result1 string, result2 error) {
+	fake.onDemandMarkMaterializedMutex.Lock()
+	defer fake.onDemandMarkMaterializedMutex.Unlock()
+	fake.OnDemandMarkMaterializedStub = nil
+	if fake.onDemandMarkMaterializedReturnsOnCall == nil {
+		fake.onDemandMarkMaterializedReturnsOnCall = make(map[int]struct {
+			result1 string
+			result2 error
+		})
+	}
+	fake.onDemandMarkMaterializedReturnsOnCall[i] = struct {
+		result1 string
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *Model) OnDemandNotifyDeleted(arg1 string, arg2 string) (string, error) {
+	fake.onDemandNotifyDeletedMutex.Lock()
+	ret, specificReturn := fake.onDemandNotifyDeletedReturnsOnCall[len(fake.onDemandNotifyDeletedArgsForCall)]
+	fake.onDemandNotifyDeletedArgsForCall = append(fake.onDemandNotifyDeletedArgsForCall, struct {
+		arg1 string
+		arg2 string
+	}{arg1, arg2})
+	stub := fake.OnDemandNotifyDeletedStub
+	fakeReturns := fake.onDemandNotifyDeletedReturns
+	fake.recordInvocation("OnDemandNotifyDeleted", []interface{}{arg1, arg2})
+	fake.onDemandNotifyDeletedMutex.Unlock()
+	if stub != nil {
+		return stub(arg1, arg2)
+	}
+	if specificReturn {
+		return ret.result1, ret.result2
+	}
+	return fakeReturns.result1, fakeReturns.result2
+}
+
+func (fake *Model) OnDemandNotifyDeletedCallCount() int {
+	fake.onDemandNotifyDeletedMutex.RLock()
+	defer fake.onDemandNotifyDeletedMutex.RUnlock()
+	return len(fake.onDemandNotifyDeletedArgsForCall)
+}
+
+func (fake *Model) OnDemandNotifyDeletedCalls(stub func(string, string) (string, error)) {
+	fake.onDemandNotifyDeletedMutex.Lock()
+	defer fake.onDemandNotifyDeletedMutex.Unlock()
+	fake.OnDemandNotifyDeletedStub = stub
+}
+
+func (fake *Model) OnDemandNotifyDeletedArgsForCall(i int) (string, string) {
+	fake.onDemandNotifyDeletedMutex.RLock()
+	defer fake.onDemandNotifyDeletedMutex.RUnlock()
+	argsForCall := fake.onDemandNotifyDeletedArgsForCall[i]
+	return argsForCall.arg1, argsForCall.arg2
+}
+
+func (fake *Model) OnDemandNotifyDeletedReturns(result1 string, result2 error) {
+	fake.onDemandNotifyDeletedMutex.Lock()
+	defer fake.onDemandNotifyDeletedMutex.Unlock()
+	fake.OnDemandNotifyDeletedStub = nil
+	fake.onDemandNotifyDeletedReturns = struct {
+		result1 string
+		result2 error
+	}{result1, result2}
+}
+
+func (fake *Model) OnDemandNotifyDeletedReturnsOnCall(i int, result1 string, result2 error) {
+	fake.onDemandNotifyDeletedMutex.Lock()
+	defer fake.onDemandNotifyDeletedMutex.Unlock()
+	fake.OnDemandNotifyDeletedStub = nil
+	if fake.onDemandNotifyDeletedReturnsOnCall == nil {
+		fake.onDemandNotifyDeletedReturnsOnCall = make(map[int]struct {
+			result1 string
+			result2 error
+		})
+	}
+	fake.onDemandNotifyDeletedReturnsOnCall[i] = struct {
+		result1 string
+		result2 error
+	}{result1, result2}
+}
+
 func (fake *Model) OnDemandPin(arg1 string, arg2 string) string {
 	fake.onDemandPinMutex.Lock()
 	ret, specificReturn := fake.onDemandPinReturnsOnCall[len(fake.onDemandPinArgsForCall)]
@@ -3432,6 +3669,12 @@ func (fake *Model) Invocations() map[string][][]interface{} {
 	defer fake.numConnectionsMutex.RUnlock()
 	fake.onHelloMutex.RLock()
 	defer fake.onHelloMutex.RUnlock()
+	fake.onDemandEvictLocalMutex.RLock()
+	defer fake.onDemandEvictLocalMutex.RUnlock()
+	fake.onDemandMarkMaterializedMutex.RLock()
+	defer fake.onDemandMarkMaterializedMutex.RUnlock()
+	fake.onDemandNotifyDeletedMutex.RLock()
+	defer fake.onDemandNotifyDeletedMutex.RUnlock()
 	fake.onDemandPinMutex.RLock()
 	defer fake.onDemandPinMutex.RUnlock()
 	fake.onDemandPinStatusMutex.RLock()

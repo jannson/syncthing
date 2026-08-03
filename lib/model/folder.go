@@ -151,6 +151,7 @@ func newFolder(model *model,
 	}
 	if cfg.Type == config.FolderTypeOnDemandSendReceive {
 		f.onDemandPullPolicy = model.onDemandPins.folderPolicy(cfg.ID)
+		f.deleteIntentPolicy = model.onDemandDeletes.folderPolicy(cfg.ID)
 	}
 	f.pullPause = f.pullBasePause()
 	f.pullFailTimer = time.NewTimer(0)
