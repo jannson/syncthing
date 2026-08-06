@@ -8,6 +8,8 @@ package db
 
 import (
 	"encoding/binary"
+
+	"github.com/syncthing/syncthing/lib/pathorder"
 )
 
 const (
@@ -74,6 +76,9 @@ const (
 
 	// KeyTypePendingDevice <device ID in wire format> = ObservedDevice
 	KeyTypePendingDevice byte = 17
+
+	// KeyTypeGlobalPathOrder <int32 folder ID> <sortable path key> = FileInfoTruncated
+	KeyTypeGlobalPathOrder byte = 18
 )
 
 type keyer interface {
@@ -86,6 +91,10 @@ type keyer interface {
 	// global version key stuff
 	GenerateGlobalVersionKey(key, folder, name []byte) (globalVersionKey, error)
 	NameFromGlobalVersionKey(key []byte) []byte
+
+	// global path order index
+	GenerateGlobalPathOrderKey(key, folder []byte, entry pathorder.Entry) (globalPathOrderKey, error)
+	GenerateGlobalPathOrderDirPrefix(key, folder []byte, dir pathorder.Entry) ([]byte, error)
 
 	// block map key stuff (former BlockMap)
 	GenerateBlockMapKey(key, folder, hash, name []byte) (blockMapKey, error)
@@ -198,6 +207,39 @@ func (k defaultKeyer) GenerateGlobalVersionKey(key, folder, name []byte) (global
 
 func (k defaultKeyer) NameFromGlobalVersionKey(key []byte) []byte {
 	return key[keyPrefixLen+keyFolderLen:]
+}
+
+type globalPathOrderKey []byte
+
+func (k globalPathOrderKey) WithoutPath() []byte {
+	return k[:keyPrefixLen+keyFolderLen]
+}
+
+func (k defaultKeyer) GenerateGlobalPathOrderKey(key, folder []byte, entry pathorder.Entry) (globalPathOrderKey, error) {
+	prefix, err := k.globalPathOrderPrefix(key, folder)
+	if err != nil {
+		return nil, err
+	}
+	return pathorder.SortableKey(entry, pathorder.KeyOptions{Prefix: prefix}), nil
+}
+
+func (k defaultKeyer) GenerateGlobalPathOrderDirPrefix(key, folder []byte, dir pathorder.Entry) ([]byte, error) {
+	prefix, err := k.globalPathOrderPrefix(key, folder)
+	if err != nil {
+		return nil, err
+	}
+	return pathorder.DescendantsPrefix(dir, pathorder.KeyOptions{Prefix: prefix}), nil
+}
+
+func (k defaultKeyer) globalPathOrderPrefix(key, folder []byte) ([]byte, error) {
+	folderID, err := k.folderIdx.ID(folder)
+	if err != nil {
+		return nil, err
+	}
+	key = resize(key, keyPrefixLen+keyFolderLen)
+	key[0] = KeyTypeGlobalPathOrder
+	binary.BigEndian.PutUint32(key[keyPrefixLen:], folderID)
+	return key, nil
 }
 
 type blockMapKey []byte
