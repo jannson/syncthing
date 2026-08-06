@@ -9,12 +9,35 @@ package model
 import (
 	"bytes"
 	"context"
+	"reflect"
 	"testing"
 
 	"github.com/syncthing/syncthing/lib/config"
 	"github.com/syncthing/syncthing/lib/protocol"
 	"github.com/syncthing/syncthing/lib/scanner"
 )
+
+func TestOnDemandExactScanClosureIncludesParentsAndLeaf(t *testing.T) {
+	got := onDemandExactScanClosure("a/b/c.txt")
+	want := []string{"a", "a/b", "a/b/c.txt"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("closure = %#v, want %#v", got, want)
+	}
+}
+
+func TestOnDemandExactScanClosureCleansAndDeduplicates(t *testing.T) {
+	got := onDemandExactScanClosure("a//b/", "a/b/c.txt", "a/b/c.txt")
+	want := []string{"a", "a/b", "a/b/c.txt"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("closure = %#v, want %#v", got, want)
+	}
+}
+
+func TestOnDemandExactScanClosureSkipsRootLikePaths(t *testing.T) {
+	if got := onDemandExactScanClosure("", "."); len(got) != 0 {
+		t.Fatalf("closure = %#v, want empty", got)
+	}
+}
 
 func TestOnDemandPinRegistryStatusAndPullPolicy(t *testing.T) {
 	registry := newOnDemandPinRegistry()

@@ -9,6 +9,7 @@ package model
 import (
 	"errors"
 	"path"
+	"strings"
 	"sync"
 
 	"github.com/syncthing/syncthing/lib/config"
@@ -215,7 +216,7 @@ func (m *model) OnDemandEvictLocal(folder, file string) (string, error) {
 	if err := cfg.Filesystem().Remove(name); err != nil {
 		return "unknown", err
 	}
-	if err := sr.scanSubdirs([]string{name}); err != nil {
+	if err := sr.scanSubdirs(onDemandExactScanClosure(name)); err != nil {
 		return "unknown", err
 	}
 	return "evicted", nil
@@ -234,10 +235,37 @@ func (m *model) OnDemandNotifyDeleted(folder, file string) (string, error) {
 		return "unknown", errors.New("on-demand delete intent registry is not configured")
 	}
 	m.onDemandDeletes.Add(folder, name)
-	if err := sr.scanSubdirs([]string{name}); err != nil {
+	if err := sr.scanSubdirs(onDemandExactScanClosure(name)); err != nil {
 		return "unknown", err
 	}
 	return "deleteIntentRegistered", nil
+}
+
+func onDemandExactScanClosure(paths ...string) []string {
+	seen := make(map[string]struct{}, len(paths)*2)
+	out := make([]string, 0, len(paths))
+	add := func(name string) {
+		name = path.Clean(name)
+		if name == "" || name == "." {
+			return
+		}
+		if _, ok := seen[name]; ok {
+			return
+		}
+		seen[name] = struct{}{}
+		out = append(out, name)
+	}
+	for _, raw := range paths {
+		name := path.Clean(raw)
+		if name == "" || name == "." {
+			continue
+		}
+		parts := strings.Split(name, "/")
+		for i := 1; i <= len(parts); i++ {
+			add(strings.Join(parts[:i], "/"))
+		}
+	}
+	return out
 }
 
 func (m *model) onDemandFolder(folder string) (config.FolderConfiguration, *sendReceiveFolder, error) {
