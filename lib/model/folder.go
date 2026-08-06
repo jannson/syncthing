@@ -150,6 +150,9 @@ func newFolder(model *model,
 		versioner: ver,
 	}
 	if cfg.Type == config.FolderTypeOnDemandSendReceive {
+		// On-demand is a local folder capability: it changes byte pull/delete
+		// policy inside the normal send-receive folder lifecycle, not cluster
+		// membership, reload, pause, or resume semantics.
 		f.onDemandPullPolicy = model.onDemandPins.folderPolicy(cfg.ID)
 		f.deleteIntentPolicy = model.onDemandDeletes.folderPolicy(cfg.ID)
 	}

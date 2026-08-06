@@ -249,6 +249,14 @@ func (s *Snapshot) WithPrefixedGlobalTruncated(prefix string, fn Iterator) {
 	}
 }
 
+func (s *Snapshot) WithGlobalPathOrderChildren(dir string, fn Iterator) {
+	opStr := fmt.Sprintf(`%s WithGlobalPathOrderChildren("%v")`, s.folder, dir)
+	l.Debugf(opStr)
+	if err := s.t.withGlobalPathOrderChildren([]byte(s.folder), []byte(osutil.NormalizedFilename(dir)), nativeFileIterator(fn)); err != nil && !backend.IsClosed(err) {
+		s.fatalError(err, opStr)
+	}
+}
+
 func (s *Snapshot) Get(device protocol.DeviceID, file string) (protocol.FileInfo, bool) {
 	opStr := fmt.Sprintf("%s Get(%v)", s.folder, file)
 	l.Debugf(opStr)
@@ -411,6 +419,21 @@ func (s *FileSet) RepairSequence() (int, error) {
 	defer s.updateMutex.Unlock()
 	defer s.db.gcMut.RUnlock()
 	return s.db.repairSequenceGCLocked(s.folder, s.meta)
+}
+
+func (s *FileSet) RepairGlobalPathOrderIndex() error {
+	s.updateAndGCMutexLock() // Ensures consistent locking order
+	defer s.updateMutex.Unlock()
+	defer s.db.gcMut.RUnlock()
+
+	pathOrderCheck, rebuilt, err := s.db.checkRepairGlobalPathOrder([]byte(s.folder))
+	if err != nil {
+		return err
+	}
+	if !pathOrderCheck.OK() {
+		l.Infof("Repaired global path-order index for folder %v in database (rebuilt %d entries; missing=%d extra=%d mismatched=%d)", s.folder, rebuilt, len(pathOrderCheck.Missing), len(pathOrderCheck.Extra), len(pathOrderCheck.Mismatched))
+	}
+	return nil
 }
 
 func (s *FileSet) updateAndGCMutexLock() {

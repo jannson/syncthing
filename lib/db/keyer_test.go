@@ -9,6 +9,8 @@ package db
 import (
 	"bytes"
 	"testing"
+
+	"github.com/syncthing/syncthing/lib/pathorder"
 )
 
 func TestDeviceKey(t *testing.T) {
@@ -59,6 +61,46 @@ func TestGlobalKey(t *testing.T) {
 	name2 := db.keyer.NameFromGlobalVersionKey(key)
 	if !bytes.Equal(name2, name) {
 		t.Errorf("wrong name %q != %q", name2, name)
+	}
+}
+
+func TestGlobalPathOrderKey(t *testing.T) {
+	fld := []byte("folder6789012345678901234567890123456789012345678901234567890123")
+
+	db := newLowlevelMemory(t)
+	defer db.Close()
+
+	fileKey, err := db.keyer.GenerateGlobalPathOrderKey(nil, fld, pathorder.Entry{Path: "a/file.txt", Kind: pathorder.KindFile})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dirKey, err := db.keyer.GenerateGlobalPathOrderKey(nil, fld, pathorder.Entry{Path: "a/dir", Kind: pathorder.KindDirectory})
+	if err != nil {
+		t.Fatal(err)
+	}
+	deepKey, err := db.keyer.GenerateGlobalPathOrderKey(nil, fld, pathorder.Entry{Path: "a/dir/deep.txt", Kind: pathorder.KindFile})
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefix, err := db.keyer.GenerateGlobalPathOrderDirPrefix(nil, fld, pathorder.Entry{Path: "a", Kind: pathorder.KindDirectory})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !bytes.HasPrefix(fileKey, prefix) {
+		t.Fatalf("file key %q does not have dir prefix %q", fileKey, prefix)
+	}
+	if !bytes.HasPrefix(dirKey, prefix) {
+		t.Fatalf("dir key %q does not have dir prefix %q", dirKey, prefix)
+	}
+	if !bytes.HasPrefix(deepKey, prefix) {
+		t.Fatalf("deep key %q does not have dir prefix %q", deepKey, prefix)
+	}
+	if bytes.Compare(fileKey, dirKey) >= 0 {
+		t.Fatalf("file key should sort before dir key: %q >= %q", fileKey, dirKey)
+	}
+	if bytes.Compare(dirKey, deepKey) >= 0 {
+		t.Fatalf("direct dir key should sort before descendant key: %q >= %q", dirKey, deepKey)
 	}
 }
 

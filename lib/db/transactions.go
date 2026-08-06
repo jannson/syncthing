@@ -705,6 +705,14 @@ func (t readWriteTransaction) updateGlobal(gk, keyBuf, folder, device []byte, fi
 		gotGlobal = true
 	}
 	meta.addFile(protocol.GlobalDeviceID, global)
+	if haveOldGlobal {
+		if keyBuf, err = t.deleteGlobalPathOrderByFile(keyBuf, folder, oldGlobal); err != nil {
+			return nil, false, err
+		}
+	}
+	if keyBuf, err = t.putGlobalPathOrder(keyBuf, folder, global); err != nil {
+		return nil, false, err
+	}
 
 	// check for local (if not already done before)
 	if !bytes.Equal(device, protocol.LocalDeviceID[:]) {
@@ -816,6 +824,9 @@ func (t readWriteTransaction) removeFromGlobal(gk, keyBuf, folder, device, file 
 	if !haveOldGlobal {
 		// Shouldn't ever happen, but doesn't hurt to handle.
 		t.evLogger.Log(events.Failure, "encountered empty global while removing item")
+		if keyBuf, err = t.deleteGlobalPathOrderByNameClasses(keyBuf, folder, file); err != nil {
+			return nil, err
+		}
 		return keyBuf, t.Delete(gk)
 	}
 
@@ -888,6 +899,9 @@ func (t readWriteTransaction) removeFromGlobal(gk, keyBuf, folder, device, file 
 
 	// Nothing left, i.e. nothing to add to the global counter below.
 	if fl.Empty() {
+		if keyBuf, err = t.deleteGlobalPathOrderByFile(keyBuf, folder, oldGlobal); err != nil {
+			return nil, err
+		}
 		if err := t.Delete(gk); err != nil {
 			return nil, err
 		}
@@ -902,6 +916,12 @@ func (t readWriteTransaction) removeFromGlobal(gk, keyBuf, folder, device, file 
 		}
 	}
 	meta.addFile(protocol.GlobalDeviceID, global)
+	if keyBuf, err = t.deleteGlobalPathOrderByFile(keyBuf, folder, oldGlobal); err != nil {
+		return nil, err
+	}
+	if keyBuf, err = t.putGlobalPathOrder(keyBuf, folder, global); err != nil {
+		return nil, err
+	}
 
 	l.Debugf(`new global for "%s" after remove: %v`, file, fl)
 	if err := t.Put(gk, mustMarshal(&fl)); err != nil {

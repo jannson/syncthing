@@ -8,6 +8,7 @@ package db_test
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/syncthing/syncthing/lib/db"
@@ -328,6 +329,50 @@ func BenchmarkGlobalTruncated(b *testing.B) {
 	b.ReportAllocs()
 }
 
+func BenchmarkGlobalPathOrderChildrenDeepTree(b *testing.B) {
+	ldb, benchS := getBenchPathOrderTreeFileSet(b)
+	defer ldb.Close()
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		count := 0
+		snap := snapshot(b, benchS)
+		snap.WithGlobalPathOrderChildren("root", func(fi protocol.FileIntf) bool {
+			count++
+			return true
+		})
+		snap.Release()
+		if count != benchPathOrderDirectChildren {
+			b.Errorf("wrong length %d != %d", count, benchPathOrderDirectChildren)
+		}
+	}
+
+	b.ReportAllocs()
+}
+
+func BenchmarkGlobalPrefixDirectChildrenDeepTree(b *testing.B) {
+	ldb, benchS := getBenchPathOrderTreeFileSet(b)
+	defer ldb.Close()
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		count := 0
+		snap := snapshot(b, benchS)
+		snap.WithPrefixedGlobalTruncated("root", func(fi protocol.FileIntf) bool {
+			if benchIsDirectChild(fi.FileName(), "root") {
+				count++
+			}
+			return true
+		})
+		snap.Release()
+		if count != benchPathOrderDirectChildren {
+			b.Errorf("wrong length %d != %d", count, benchPathOrderDirectChildren)
+		}
+	}
+
+	b.ReportAllocs()
+}
+
 func BenchmarkNeedCount(b *testing.B) {
 	ldb, benchS := getBenchFileSet(b)
 	defer ldb.Close()
@@ -342,4 +387,58 @@ func BenchmarkNeedCount(b *testing.B) {
 	}
 
 	b.ReportAllocs()
+}
+
+const (
+	benchPathOrderDirectFiles    = 100
+	benchPathOrderDirectDirs     = 100
+	benchPathOrderFilesPerDir    = 100
+	benchPathOrderDirectChildren = benchPathOrderDirectFiles + benchPathOrderDirectDirs
+)
+
+func getBenchPathOrderTreeFileSet(b testing.TB) (*db.Lowlevel, *db.FileSet) {
+	ldb := newLowlevelMemory(b)
+	benchS := newFileSet(b, "pathorder-tree", fs.NewFilesystem(fs.FilesystemTypeBasic, "."), ldb)
+	replace(benchS, protocol.LocalDeviceID, benchPathOrderTreeFiles())
+	return ldb, benchS
+}
+
+func benchPathOrderTreeFiles() fileList {
+	files := make(fileList, 0, 1+benchPathOrderDirectFiles+benchPathOrderDirectDirs*(benchPathOrderFilesPerDir+1))
+	files = append(files, protocol.FileInfo{
+		Name:    "root",
+		Type:    protocol.FileInfoTypeDirectory,
+		Version: protocol.Vector{Counters: []protocol.Counter{{ID: myID, Value: 1}}},
+	})
+	for i := 0; i < benchPathOrderDirectFiles; i++ {
+		files = append(files, protocol.FileInfo{
+			Name:    fmt.Sprintf("root/file-%05d.txt", i),
+			Version: protocol.Vector{Counters: []protocol.Counter{{ID: myID, Value: uint64(i + 2)}}},
+		})
+	}
+	for dir := 0; dir < benchPathOrderDirectDirs; dir++ {
+		files = append(files, protocol.FileInfo{
+			Name:    fmt.Sprintf("root/dir-%05d", dir),
+			Type:    protocol.FileInfoTypeDirectory,
+			Version: protocol.Vector{Counters: []protocol.Counter{{ID: myID, Value: uint64(dir + 1000)}}},
+		})
+		for file := 0; file < benchPathOrderFilesPerDir; file++ {
+			files = append(files, protocol.FileInfo{
+				Name:    fmt.Sprintf("root/dir-%05d/deep-%05d.txt", dir, file),
+				Version: protocol.Vector{Counters: []protocol.Counter{{ID: myID, Value: uint64(dir*benchPathOrderFilesPerDir + file + 2000)}}},
+			})
+		}
+	}
+	return files
+}
+
+func benchIsDirectChild(name, dir string) bool {
+	if name == dir {
+		return false
+	}
+	prefix := dir + "/"
+	if !strings.HasPrefix(name, prefix) {
+		return false
+	}
+	return !strings.Contains(strings.TrimPrefix(name, prefix), "/")
 }

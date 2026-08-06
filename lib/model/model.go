@@ -135,11 +135,12 @@ type model struct {
 	locDirs        *locations.LocationDirs
 
 	// constant or concurrency safe fields
-	finder          *db.BlockFinder
-	progressEmitter *ProgressEmitter
-	onDemandPins    *onDemandPinRegistry
-	onDemandDeletes *onDemandDeleteIntentRegistry
-	shortID         protocol.ShortID
+	finder           *db.BlockFinder
+	progressEmitter  *ProgressEmitter
+	onDemandPins     *onDemandPinRegistry
+	onDemandDeletes  *onDemandDeleteIntentRegistry
+	pathOrderChecked stdsync.Map
+	shortID          protocol.ShortID
 	// globalRequestLimiter limits the amount of data in concurrent incoming
 	// requests
 	globalRequestLimiter *byteSemaphore
@@ -2714,6 +2715,15 @@ type TreeEntry struct {
 	Children []*TreeEntry          `json:"children,omitempty"`
 }
 
+type DirectoryChildMetadata struct {
+	Path     string               `json:"path"`
+	Entry    TreeEntry            `json:"entry"`
+	Global   db.FileInfoTruncated `json:"global"`
+	GlobalOK bool                 `json:"globalOK"`
+	Local    protocol.FileInfo    `json:"local"`
+	LocalOK  bool                 `json:"localOK"`
+}
+
 func findByName(slice []*TreeEntry, name string) *TreeEntry {
 	for _, child := range slice {
 		if child.Name == name {
@@ -2793,6 +2803,74 @@ func (m *model) GlobalDirectoryTree(folder, prefix string, levels int, dirsOnly 
 	}
 
 	return root.Children, nil
+}
+
+func (m *model) GlobalDirectoryChildrenPathOrder(folder, dir string, dirsOnly bool) ([]*TreeEntry, error) {
+	children, err := m.GlobalDirectoryChildrenMetadataPathOrder(folder, dir, dirsOnly)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]*TreeEntry, 0, len(children))
+	for i := range children {
+		entry := children[i].Entry
+		out = append(out, &entry)
+	}
+	return out, nil
+}
+
+func (m *model) GlobalDirectoryChildrenMetadataPathOrder(folder, dir string, dirsOnly bool) ([]DirectoryChildMetadata, error) {
+	m.fmut.RLock()
+	files, ok := m.folderFiles[folder]
+	m.fmut.RUnlock()
+	if !ok {
+		return nil, ErrFolderMissing
+	}
+
+	if err := m.ensureGlobalPathOrderIndex(folder, files); err != nil {
+		return nil, err
+	}
+
+	snap, err := files.Snapshot()
+	if err != nil {
+		return nil, err
+	}
+	defer snap.Release()
+
+	var children []DirectoryChildMetadata
+	snap.WithGlobalPathOrderChildren(dir, func(fi protocol.FileIntf) bool {
+		f := fi.(db.FileInfoTruncated)
+		if dirsOnly && !f.IsDirectory() {
+			return true
+		}
+		local, localOK := snap.Get(protocol.LocalDeviceID, f.Name)
+		entry := TreeEntry{
+			Name:    filepath.Base(f.Name),
+			Type:    f.Type,
+			ModTime: f.ModTime(),
+			Size:    f.FileSize(),
+		}
+		children = append(children, DirectoryChildMetadata{
+			Path:     f.Name,
+			Entry:    entry,
+			Global:   f,
+			GlobalOK: true,
+			Local:    local,
+			LocalOK:  localOK,
+		})
+		return true
+	})
+	return children, nil
+}
+
+func (m *model) ensureGlobalPathOrderIndex(folder string, files *db.FileSet) error {
+	if _, ok := m.pathOrderChecked.Load(folder); ok {
+		return nil
+	}
+	if err := files.RepairGlobalPathOrderIndex(); err != nil {
+		return err
+	}
+	m.pathOrderChecked.Store(folder, struct{}{})
+	return nil
 }
 
 func (m *model) GetFolderVersions(folder string) (map[string][]versioner.FileVersion, error) {

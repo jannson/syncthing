@@ -22,6 +22,7 @@ import (
 	"github.com/syncthing/syncthing/lib/db/backend"
 	"github.com/syncthing/syncthing/lib/events"
 	"github.com/syncthing/syncthing/lib/fs"
+	"github.com/syncthing/syncthing/lib/pathorder"
 	"github.com/syncthing/syncthing/lib/protocol"
 	"github.com/syncthing/syncthing/lib/rand"
 	"github.com/syncthing/syncthing/lib/sha256"
@@ -347,6 +348,16 @@ func (db *Lowlevel) dropFolder(folder []byte) error {
 		return err
 	}
 	if err := t.deleteKeyPrefix(k2.WithoutName()); err != nil {
+		return err
+	}
+
+	// Remove all items related to the given folder from the derived global
+	// path-order index.
+	k2PathOrder, err := db.keyer.GenerateGlobalPathOrderKey(k2, folder, pathorder.Entry{})
+	if err != nil {
+		return err
+	}
+	if err := t.deleteKeyPrefix(k2PathOrder.WithoutPath()); err != nil {
 		return err
 	}
 
@@ -901,6 +912,14 @@ func (db *Lowlevel) getMetaAndCheckGCLocked(folder string) (*metadataTracker, er
 	}
 	if fixed != 0 {
 		l.Infof("Repaired %d global entries for folder %v in database", fixed, folder)
+	}
+
+	pathOrderCheck, rebuilt, err := db.checkRepairGlobalPathOrder([]byte(folder))
+	if err != nil {
+		return nil, fmt.Errorf("checking global path-order index: %w", err)
+	}
+	if !pathOrderCheck.OK() {
+		l.Infof("Repaired global path-order index for folder %v in database (rebuilt %d entries; missing=%d extra=%d mismatched=%d)", folder, rebuilt, len(pathOrderCheck.Missing), len(pathOrderCheck.Extra), len(pathOrderCheck.Mismatched))
 	}
 
 	meta, err := db.recalcMeta(folder)
