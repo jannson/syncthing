@@ -263,6 +263,69 @@ func TestOnDemandCommitWrittenConfirmsLocalMetadata(t *testing.T) {
 	}
 }
 
+func TestOnDemandCommitWrittenRejectsStaleBaseRevision(t *testing.T) {
+	m, f, wcfgCancel := setupOnDemandSendReceiveFolder(t)
+	defer cleanupSRFolder(f, m, wcfgCancel)
+
+	name := "commit-written-stale-base.txt"
+	writeOnDemandMaterializedFile(t, f, name, []byte("before"))
+	must(t, f.scanSubdirs(nil))
+	writeOnDemandMaterializedFile(t, f, name, []byte("after"))
+
+	result, err := m.OnDemandCommit(f.ID, OnDemandCommitRequest{
+		Operation:    "written",
+		Path:         name,
+		BaseRevision: "stale-base",
+	})
+	if err != nil {
+		t.Fatalf("OnDemandCommit() error = %v", err)
+	}
+	if result.Confirmed || result.State != "baseMismatch" {
+		t.Fatalf("OnDemandCommit() result = %#v, want base mismatch", result)
+	}
+}
+
+func TestOnDemandCommitCreatedRejectsExistingLiveMetadata(t *testing.T) {
+	m, f, wcfgCancel := setupOnDemandSendReceiveFolder(t)
+	defer cleanupSRFolder(f, m, wcfgCancel)
+
+	name := "commit-created-existing.txt"
+	writeOnDemandMaterializedFile(t, f, name, []byte("existing"))
+	must(t, f.scanSubdirs(nil))
+
+	result, err := m.OnDemandCommit(f.ID, OnDemandCommitRequest{
+		Operation: "created",
+		Path:      name,
+	})
+	if err != nil {
+		t.Fatalf("OnDemandCommit() error = %v", err)
+	}
+	if result.Confirmed || result.State != "baseMismatch" {
+		t.Fatalf("OnDemandCommit() result = %#v, want base mismatch", result)
+	}
+}
+
+func TestOnDemandCommitCreatedRejectsExpectedSizeMismatch(t *testing.T) {
+	m, f, wcfgCancel := setupOnDemandSendReceiveFolder(t)
+	defer cleanupSRFolder(f, m, wcfgCancel)
+
+	name := "commit-created-size-mismatch.txt"
+	writeOnDemandMaterializedFile(t, f, name, []byte("created"))
+
+	result, err := m.OnDemandCommit(f.ID, OnDemandCommitRequest{
+		Operation:       "created",
+		Path:            name,
+		ExpectedSize:    999,
+		ExpectedSizeSet: true,
+	})
+	if err != nil {
+		t.Fatalf("OnDemandCommit() error = %v", err)
+	}
+	if result.Confirmed || result.State != "metadataMismatch" {
+		t.Fatalf("OnDemandCommit() result = %#v, want metadata mismatch", result)
+	}
+}
+
 func TestOnDemandCommitMkdirConfirmsLocalMetadata(t *testing.T) {
 	m, f, wcfgCancel := setupOnDemandSendReceiveFolder(t)
 	defer cleanupSRFolder(f, m, wcfgCancel)
@@ -307,6 +370,34 @@ func TestOnDemandCommitRenamedConfirmsOldAndNewMetadata(t *testing.T) {
 	}
 	if !newOK || newInfo.IsDeleted() {
 		t.Fatalf("new local metadata = %#v ok=%v", newInfo, newOK)
+	}
+}
+
+func TestOnDemandCommitRenamedAcceptsBaseRevisionWhitespace(t *testing.T) {
+	m, f, wcfgCancel := setupOnDemandSendReceiveFolder(t)
+	defer cleanupSRFolder(f, m, wcfgCancel)
+
+	oldName := "commit-rename-whitespace-old.txt"
+	newName := "commit-rename-whitespace-new.txt"
+	writeOnDemandMaterializedFile(t, f, oldName, []byte("before"))
+	must(t, f.scanSubdirs(nil))
+	file, ok := m.testCurrentFolderFile(f.ID, oldName)
+	if !ok || file.IsDeleted() {
+		t.Fatalf("current local metadata missing for %s", oldName)
+	}
+	must(t, f.mtimefs.Rename(oldName, newName))
+
+	result, err := m.OnDemandCommit(f.ID, OnDemandCommitRequest{
+		Operation:    "renamed",
+		OldPath:      oldName,
+		NewPath:      newName,
+		BaseRevision: " " + file.Version.String() + " ",
+	})
+	if err != nil {
+		t.Fatalf("OnDemandCommit() error = %v", err)
+	}
+	if !result.Confirmed || result.Operation != "renamed" || result.State != "renamed" {
+		t.Fatalf("OnDemandCommit() result = %#v", result)
 	}
 }
 

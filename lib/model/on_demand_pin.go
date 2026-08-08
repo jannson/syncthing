@@ -38,6 +38,18 @@ type OnDemandCommitResult struct {
 	Reason        string
 }
 
+type OnDemandCommitRequest struct {
+	Operation          string
+	Path               string
+	OldPath            string
+	NewPath            string
+	BaseRevision       string
+	ExpectedSize       int64
+	ExpectedSizeSet    bool
+	ExpectedModTimeNS  int64
+	ExpectedModTimeSet bool
+}
+
 func (s onDemandPinStatus) String() string {
 	switch s {
 	case onDemandPinStatusUnpinned:
@@ -218,39 +230,74 @@ func (m *model) OnDemandPinStatus(folder, file string) string {
 }
 
 func (m *model) OnDemandCommitCreated(folder, file string) (OnDemandCommitResult, error) {
-	return m.onDemandCommitChanged(folder, file, "created")
+	return m.OnDemandCommit(folder, OnDemandCommitRequest{Operation: "created", Path: file})
 }
 
 func (m *model) OnDemandCommitWritten(folder, file string) (OnDemandCommitResult, error) {
-	return m.onDemandCommitChanged(folder, file, "written")
+	return m.OnDemandCommit(folder, OnDemandCommitRequest{Operation: "written", Path: file})
 }
 
 func (m *model) OnDemandCommitMkdir(folder, dir string) (OnDemandCommitResult, error) {
-	return m.onDemandCommitChanged(folder, dir, "mkdir")
+	return m.OnDemandCommit(folder, OnDemandCommitRequest{Operation: "mkdir", Path: dir})
 }
 
 func (m *model) OnDemandCommitRenamed(folder, oldFile, newFile string) (OnDemandCommitResult, error) {
-	return m.onDemandCommitRenamed(folder, oldFile, newFile, "renamed")
+	return m.OnDemandCommit(folder, OnDemandCommitRequest{Operation: "renamed", OldPath: oldFile, NewPath: newFile})
 }
 
 func (m *model) OnDemandCommitMoved(folder, oldFile, newFile string) (OnDemandCommitResult, error) {
-	return m.onDemandCommitRenamed(folder, oldFile, newFile, "moved")
+	return m.OnDemandCommit(folder, OnDemandCommitRequest{Operation: "moved", OldPath: oldFile, NewPath: newFile})
 }
 
 func (m *model) OnDemandCommitMaterialized(folder, file string) (OnDemandCommitResult, error) {
+	return m.OnDemandCommit(folder, OnDemandCommitRequest{Operation: "materialized", Path: file})
+}
+
+func (m *model) OnDemandCommit(folder string, req OnDemandCommitRequest) (OnDemandCommitResult, error) {
+	switch req.Operation {
+	case "created":
+		return m.onDemandCommitChanged(folder, req.Path, req, "created")
+	case "written":
+		return m.onDemandCommitChanged(folder, req.Path, req, "written")
+	case "mkdir":
+		return m.onDemandCommitChanged(folder, req.Path, req, "mkdir")
+	case "renamed":
+		return m.onDemandCommitRenamed(folder, req.OldPath, req.NewPath, req, "renamed")
+	case "moved":
+		return m.onDemandCommitRenamed(folder, req.OldPath, req.NewPath, req, "moved")
+	case "materialized":
+		return m.onDemandCommitMaterialized(folder, req)
+	case "deleted":
+		return m.onDemandCommitDeleted(folder, req)
+	case "evicted":
+		return m.onDemandCommitEvicted(folder, req)
+	default:
+		return OnDemandCommitResult{Operation: req.Operation, Path: path.Clean(req.Path), State: "unknown", Reason: "unsupported on-demand commit operation"}, nil
+	}
+}
+
+func (m *model) onDemandCommitMaterialized(folder string, req OnDemandCommitRequest) (OnDemandCommitResult, error) {
+	file := req.Path
 	state, err := m.OnDemandMarkMaterialized(folder, file)
 	if err != nil {
 		return OnDemandCommitResult{Operation: "materialized", Path: path.Clean(file), State: state, Reason: err.Error()}, err
 	}
-	return m.onDemandConfirmLocalMetadata(folder, path.Clean(file), "materialized", func(file protocol.FileInfo) bool {
+	return m.onDemandConfirmLocalMetadata(folder, path.Clean(file), req, "materialized", func(file protocol.FileInfo) bool {
 		return !file.IsDeleted()
 	})
 }
 
 func (m *model) OnDemandCommitDeleted(folder, file string) (OnDemandCommitResult, error) {
-	_, sr, name, err := m.onDemandCommitContext(folder, file, "deleted")
+	return m.OnDemandCommit(folder, OnDemandCommitRequest{Operation: "deleted", Path: file})
+}
+
+func (m *model) onDemandCommitDeleted(folder string, req OnDemandCommitRequest) (OnDemandCommitResult, error) {
+	_, sr, name, err := m.onDemandCommitContext(folder, req.Path, "deleted")
 	if err != nil {
-		return OnDemandCommitResult{Operation: "deleted", Path: path.Clean(file), State: "unknown", Reason: err.Error()}, err
+		return OnDemandCommitResult{Operation: "deleted", Path: path.Clean(req.Path), State: "unknown", Reason: err.Error()}, err
+	}
+	if result, ok := m.onDemandCheckBaseRevision(folder, name, req, "deleted"); !ok {
+		return result, nil
 	}
 	if m.onDemandDeletes == nil {
 		err := errors.New("on-demand delete intent registry is not configured")
@@ -260,15 +307,22 @@ func (m *model) OnDemandCommitDeleted(folder, file string) (OnDemandCommitResult
 	if err := sr.scanSubdirs(onDemandExactScanClosure(name)); err != nil {
 		return OnDemandCommitResult{Operation: "deleted", Path: name, State: "scanFailed", Reason: err.Error()}, err
 	}
-	return m.onDemandConfirmLocalMetadata(folder, name, "deleted", func(file protocol.FileInfo) bool {
+	return m.onDemandConfirmLocalMetadata(folder, name, req, "deleted", func(file protocol.FileInfo) bool {
 		return file.IsDeleted()
 	})
 }
 
 func (m *model) OnDemandCommitEvicted(folder, file string) (OnDemandCommitResult, error) {
-	cfg, sr, name, err := m.onDemandCommitContext(folder, file, "evicted")
+	return m.OnDemandCommit(folder, OnDemandCommitRequest{Operation: "evicted", Path: file})
+}
+
+func (m *model) onDemandCommitEvicted(folder string, req OnDemandCommitRequest) (OnDemandCommitResult, error) {
+	cfg, sr, name, err := m.onDemandCommitContext(folder, req.Path, "evicted")
 	if err != nil {
-		return OnDemandCommitResult{Operation: "evicted", Path: path.Clean(file), State: "unknown", Reason: err.Error()}, err
+		return OnDemandCommitResult{Operation: "evicted", Path: path.Clean(req.Path), State: "unknown", Reason: err.Error()}, err
+	}
+	if result, ok := m.onDemandCheckBaseRevision(folder, name, req, "evicted"); !ok {
+		return result, nil
 	}
 	if err := cfg.Filesystem().Remove(name); err != nil {
 		return OnDemandCommitResult{Operation: "evicted", Path: name, State: "removeFailed", Reason: err.Error()}, err
@@ -276,7 +330,7 @@ func (m *model) OnDemandCommitEvicted(folder, file string) (OnDemandCommitResult
 	if err := sr.scanSubdirs(onDemandExactScanClosure(name)); err != nil {
 		return OnDemandCommitResult{Operation: "evicted", Path: name, State: "scanFailed", Reason: err.Error()}, err
 	}
-	return m.onDemandConfirmLocalMetadata(folder, name, "evicted", func(file protocol.FileInfo) bool {
+	return m.onDemandConfirmLocalMetadata(folder, name, req, "evicted", func(file protocol.FileInfo) bool {
 		return !file.IsDeleted() && file.MustRescan()
 	})
 }
@@ -297,20 +351,27 @@ func (m *model) OnDemandNotifyDeleted(folder, file string) (string, error) {
 	return "deleteIntentRegistered", nil
 }
 
-func (m *model) onDemandCommitChanged(folder, file, operation string) (OnDemandCommitResult, error) {
+func (m *model) onDemandCommitChanged(folder, file string, req OnDemandCommitRequest, operation string) (OnDemandCommitResult, error) {
 	_, sr, name, err := m.onDemandCommitContext(folder, file, operation)
 	if err != nil {
 		return OnDemandCommitResult{Operation: operation, Path: path.Clean(file), State: "unknown", Reason: err.Error()}, err
 	}
+	if operation == "created" {
+		if result, ok := m.onDemandCheckCreateTarget(folder, name, req); !ok {
+			return result, nil
+		}
+	} else if result, ok := m.onDemandCheckBaseRevision(folder, name, req, operation); !ok {
+		return result, nil
+	}
 	if err := sr.scanSubdirs(onDemandExactScanClosure(name)); err != nil {
 		return OnDemandCommitResult{Operation: operation, Path: name, State: "scanFailed", Reason: err.Error()}, err
 	}
-	return m.onDemandConfirmLocalMetadata(folder, name, operation, func(file protocol.FileInfo) bool {
+	return m.onDemandConfirmLocalMetadata(folder, name, req, operation, func(file protocol.FileInfo) bool {
 		return !file.IsDeleted()
 	})
 }
 
-func (m *model) onDemandCommitRenamed(folder, oldFile, newFile, operation string) (OnDemandCommitResult, error) {
+func (m *model) onDemandCommitRenamed(folder, oldFile, newFile string, req OnDemandCommitRequest, operation string) (OnDemandCommitResult, error) {
 	_, sr, oldName, err := m.onDemandCommitContext(folder, oldFile, operation)
 	if err != nil {
 		return OnDemandCommitResult{Operation: operation, OldPath: path.Clean(oldFile), NewPath: path.Clean(newFile), State: "unknown", Reason: err.Error()}, err
@@ -319,6 +380,11 @@ func (m *model) onDemandCommitRenamed(folder, oldFile, newFile, operation string
 	if newName == "" || newName == "." {
 		err := errors.New(operation + " new path is required")
 		return OnDemandCommitResult{Operation: operation, OldPath: oldName, NewPath: newName, State: "unknown", Reason: err.Error()}, err
+	}
+	if result, ok := m.onDemandCheckBaseRevision(folder, oldName, req, operation); !ok {
+		result.OldPath = oldName
+		result.NewPath = newName
+		return result, nil
 	}
 	if err := sr.scanSubdirs(onDemandExactScanClosure(oldName, newName)); err != nil {
 		return OnDemandCommitResult{Operation: operation, OldPath: oldName, NewPath: newName, State: "scanFailed", Reason: err.Error()}, err
@@ -354,6 +420,11 @@ func (m *model) onDemandCommitRenamed(folder, oldFile, newFile, operation string
 	}
 	result.LocalRevision = newInfo.Version.String()
 	result.LocalSequence = newInfo.Sequence
+	if !onDemandExpectedMetadataMatches(newInfo, req) {
+		result.State = "metadataMismatch"
+		result.Reason = "local metadata did not match committed expected fields"
+		return result, nil
+	}
 	result.Confirmed = true
 	return result, nil
 }
@@ -370,7 +441,7 @@ func (m *model) onDemandCommitContext(folder, file, operation string) (config.Fo
 	return cfg, sr, name, nil
 }
 
-func (m *model) onDemandConfirmLocalMetadata(folder, name, operation string, matches func(protocol.FileInfo) bool) (OnDemandCommitResult, error) {
+func (m *model) onDemandConfirmLocalMetadata(folder, name string, req OnDemandCommitRequest, operation string, matches func(protocol.FileInfo) bool) (OnDemandCommitResult, error) {
 	result := OnDemandCommitResult{
 		Operation: operation,
 		Path:      name,
@@ -394,8 +465,57 @@ func (m *model) onDemandConfirmLocalMetadata(folder, name, operation string, mat
 		result.Reason = "local metadata did not match committed operation"
 		return result, nil
 	}
+	if !onDemandExpectedMetadataMatches(file, req) {
+		result.State = "metadataMismatch"
+		result.Reason = "local metadata did not match committed expected fields"
+		return result, nil
+	}
 	result.Confirmed = true
 	return result, nil
+}
+
+func (m *model) onDemandCheckCreateTarget(folder, name string, req OnDemandCommitRequest) (OnDemandCommitResult, bool) {
+	if strings.TrimSpace(req.BaseRevision) != "" {
+		return m.onDemandCheckBaseRevision(folder, name, req, "created")
+	}
+	if file, ok, err := m.CurrentFolderFile(folder, name); err == nil && ok && !file.IsDeleted() {
+		return OnDemandCommitResult{Operation: "created", Path: name, State: "baseMismatch", Reason: "create target already has live local metadata"}, false
+	}
+	if file, ok, err := m.CurrentGlobalFile(folder, name); err == nil && ok && !file.IsDeleted() {
+		return OnDemandCommitResult{Operation: "created", Path: name, State: "baseMismatch", Reason: "create target already has live global metadata"}, false
+	}
+	return OnDemandCommitResult{}, true
+}
+
+func (m *model) onDemandCheckBaseRevision(folder, name string, req OnDemandCommitRequest, operation string) (OnDemandCommitResult, bool) {
+	base := strings.TrimSpace(req.BaseRevision)
+	if base == "" {
+		return OnDemandCommitResult{}, true
+	}
+	file, ok, err := m.CurrentFolderFile(folder, name)
+	if err != nil {
+		return OnDemandCommitResult{Operation: operation, Path: name, State: "metadataError", Reason: err.Error()}, false
+	}
+	if !ok {
+		file, ok, err = m.CurrentGlobalFile(folder, name)
+		if err != nil {
+			return OnDemandCommitResult{Operation: operation, Path: name, State: "metadataError", Reason: err.Error()}, false
+		}
+	}
+	if !ok || strings.TrimSpace(file.Version.String()) != base {
+		return OnDemandCommitResult{Operation: operation, Path: name, State: "baseMismatch", Reason: "base revision does not match current metadata"}, false
+	}
+	return OnDemandCommitResult{}, true
+}
+
+func onDemandExpectedMetadataMatches(file protocol.FileInfo, req OnDemandCommitRequest) bool {
+	if req.ExpectedSizeSet && file.FileSize() != req.ExpectedSize {
+		return false
+	}
+	if req.ExpectedModTimeSet && file.ModTime().UnixNano() != req.ExpectedModTimeNS {
+		return false
+	}
+	return true
 }
 
 func onDemandExactScanClosure(paths ...string) []string {

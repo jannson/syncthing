@@ -461,6 +461,39 @@ func TestGlobalPathOrderRepairedByFileSet(t *testing.T) {
 	}
 }
 
+func TestGlobalPathOrderHealthReportsRepair(t *testing.T) {
+	ldb := newLowlevelMemory(t)
+	defer ldb.Close()
+
+	files := globalPathOrderTestFiles()
+	set := newFileSet(t, "folder", fs.NewFilesystem(fs.FilesystemTypeBasic, "."), ldb)
+	set.Update(protocol.LocalDeviceID, files)
+
+	txn, err := ldb.newReadWriteTransaction()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var keyBuf []byte
+	keyBuf, err = txn.deleteGlobalPathOrderByFile(keyBuf, []byte(set.folder), files[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := txn.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	txn.close()
+
+	health := set.GlobalPathOrderHealth()
+	if health.State != "missing_or_stale" || !health.RepairAttempted || health.Missing != 1 || health.Rebuilt == 0 {
+		t.Fatalf("health = %#v", health)
+	}
+
+	healthy := set.GlobalPathOrderHealth()
+	if healthy.State != "healthy" || healthy.RepairAttempted {
+		t.Fatalf("healthy after repair = %#v", healthy)
+	}
+}
+
 func globalPathOrderChildren(t *testing.T, ldb *Lowlevel, folder, dir []byte) []string {
 	t.Helper()
 	ro, err := ldb.newReadOnlyTransaction()

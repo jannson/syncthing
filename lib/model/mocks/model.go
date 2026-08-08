@@ -3760,6 +3760,11 @@ func (fake *Model) OnDemandCommitMaterialized(arg1 string, arg2 string) (model.O
 	return model.OnDemandCommitResult{}, nil
 }
 
+func (fake *Model) GlobalPathOrderHealth(arg1 string) model.PathOrderHealth {
+	fake.recordInvocation("GlobalPathOrderHealth", []interface{}{arg1})
+	return model.PathOrderHealth{}
+}
+
 func (fake *Model) recordInvocation(key string, args []interface{}) {
 	fake.invocationsMutex.Lock()
 	defer fake.invocationsMutex.Unlock()
