@@ -13,6 +13,7 @@ import (
 	"sync"
 
 	"github.com/syncthing/syncthing/lib/config"
+	"github.com/syncthing/syncthing/lib/protocol"
 )
 
 type onDemandPinStatus int
@@ -24,6 +25,16 @@ const (
 	onDemandPinStatusAvailable
 	onDemandPinStatusError
 )
+
+type OnDemandCommitResult struct {
+	Operation     string
+	Path          string
+	State         string
+	Confirmed     bool
+	LocalRevision string
+	LocalSequence int64
+	Reason        string
+}
 
 func (s onDemandPinStatus) String() string {
 	switch s {
@@ -204,41 +215,115 @@ func (m *model) OnDemandPinStatus(folder, file string) string {
 	return m.onDemandPins.Status(folder, file).String()
 }
 
-func (m *model) OnDemandEvictLocal(folder, file string) (string, error) {
-	cfg, sr, err := m.onDemandFolder(folder)
-	if err != nil {
-		return "unknown", err
-	}
-	name := path.Clean(file)
-	if name == "" || name == "." {
-		return "unknown", errors.New("file path is required")
-	}
-	if err := cfg.Filesystem().Remove(name); err != nil {
-		return "unknown", err
-	}
-	if err := sr.scanSubdirs(onDemandExactScanClosure(name)); err != nil {
-		return "unknown", err
-	}
-	return "evicted", nil
+func (m *model) OnDemandCommitCreated(folder, file string) (OnDemandCommitResult, error) {
+	return m.onDemandCommitChanged(folder, file, "created")
 }
 
-func (m *model) OnDemandNotifyDeleted(folder, file string) (string, error) {
-	_, sr, err := m.onDemandFolder(folder)
+func (m *model) OnDemandCommitWritten(folder, file string) (OnDemandCommitResult, error) {
+	return m.onDemandCommitChanged(folder, file, "written")
+}
+
+func (m *model) OnDemandCommitDeleted(folder, file string) (OnDemandCommitResult, error) {
+	_, sr, name, err := m.onDemandCommitContext(folder, file, "deleted")
 	if err != nil {
-		return "unknown", err
-	}
-	name := path.Clean(file)
-	if name == "" || name == "." {
-		return "unknown", errors.New("file path is required")
+		return OnDemandCommitResult{Operation: "deleted", Path: path.Clean(file), State: "unknown", Reason: err.Error()}, err
 	}
 	if m.onDemandDeletes == nil {
-		return "unknown", errors.New("on-demand delete intent registry is not configured")
+		err := errors.New("on-demand delete intent registry is not configured")
+		return OnDemandCommitResult{Operation: "deleted", Path: name, State: "unknown", Reason: err.Error()}, err
 	}
 	m.onDemandDeletes.Add(folder, name)
 	if err := sr.scanSubdirs(onDemandExactScanClosure(name)); err != nil {
-		return "unknown", err
+		return OnDemandCommitResult{Operation: "deleted", Path: name, State: "scanFailed", Reason: err.Error()}, err
+	}
+	return m.onDemandConfirmLocalMetadata(folder, name, "deleted", func(file protocol.FileInfo) bool {
+		return file.IsDeleted()
+	})
+}
+
+func (m *model) OnDemandCommitEvicted(folder, file string) (OnDemandCommitResult, error) {
+	cfg, sr, name, err := m.onDemandCommitContext(folder, file, "evicted")
+	if err != nil {
+		return OnDemandCommitResult{Operation: "evicted", Path: path.Clean(file), State: "unknown", Reason: err.Error()}, err
+	}
+	if err := cfg.Filesystem().Remove(name); err != nil {
+		return OnDemandCommitResult{Operation: "evicted", Path: name, State: "removeFailed", Reason: err.Error()}, err
+	}
+	if err := sr.scanSubdirs(onDemandExactScanClosure(name)); err != nil {
+		return OnDemandCommitResult{Operation: "evicted", Path: name, State: "scanFailed", Reason: err.Error()}, err
+	}
+	return m.onDemandConfirmLocalMetadata(folder, name, "evicted", func(file protocol.FileInfo) bool {
+		return !file.IsDeleted() && file.MustRescan()
+	})
+}
+
+func (m *model) OnDemandEvictLocal(folder, file string) (string, error) {
+	result, err := m.OnDemandCommitEvicted(folder, file)
+	if err != nil {
+		return result.State, err
+	}
+	return result.State, nil
+}
+
+func (m *model) OnDemandNotifyDeleted(folder, file string) (string, error) {
+	result, err := m.OnDemandCommitDeleted(folder, file)
+	if err != nil {
+		return result.State, err
 	}
 	return "deleteIntentRegistered", nil
+}
+
+func (m *model) onDemandCommitChanged(folder, file, operation string) (OnDemandCommitResult, error) {
+	_, sr, name, err := m.onDemandCommitContext(folder, file, operation)
+	if err != nil {
+		return OnDemandCommitResult{Operation: operation, Path: path.Clean(file), State: "unknown", Reason: err.Error()}, err
+	}
+	if err := sr.scanSubdirs(onDemandExactScanClosure(name)); err != nil {
+		return OnDemandCommitResult{Operation: operation, Path: name, State: "scanFailed", Reason: err.Error()}, err
+	}
+	return m.onDemandConfirmLocalMetadata(folder, name, operation, func(file protocol.FileInfo) bool {
+		return !file.IsDeleted()
+	})
+}
+
+func (m *model) onDemandCommitContext(folder, file, operation string) (config.FolderConfiguration, *sendReceiveFolder, string, error) {
+	cfg, sr, err := m.onDemandFolder(folder)
+	if err != nil {
+		return config.FolderConfiguration{}, nil, "", err
+	}
+	name := path.Clean(file)
+	if name == "" || name == "." {
+		return config.FolderConfiguration{}, nil, "", errors.New(operation + " path is required")
+	}
+	return cfg, sr, name, nil
+}
+
+func (m *model) onDemandConfirmLocalMetadata(folder, name, operation string, matches func(protocol.FileInfo) bool) (OnDemandCommitResult, error) {
+	result := OnDemandCommitResult{
+		Operation: operation,
+		Path:      name,
+		State:     operation,
+	}
+	file, ok, err := m.CurrentFolderFile(folder, name)
+	if err != nil {
+		result.State = "metadataError"
+		result.Reason = err.Error()
+		return result, err
+	}
+	if !ok {
+		result.State = "metadataMissing"
+		result.Reason = "local metadata did not contain committed path"
+		return result, nil
+	}
+	result.LocalRevision = file.Version.String()
+	result.LocalSequence = file.Sequence
+	if !matches(file) {
+		result.State = "metadataMismatch"
+		result.Reason = "local metadata did not match committed operation"
+		return result, nil
+	}
+	result.Confirmed = true
+	return result, nil
 }
 
 func onDemandExactScanClosure(paths ...string) []string {

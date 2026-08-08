@@ -87,6 +87,10 @@ type Model interface {
 	BringToFront(folder, file string)
 	OnDemandPin(folder, file string) string
 	OnDemandPinStatus(folder, file string) string
+	OnDemandCommitCreated(folder, file string) (OnDemandCommitResult, error)
+	OnDemandCommitWritten(folder, file string) (OnDemandCommitResult, error)
+	OnDemandCommitDeleted(folder, file string) (OnDemandCommitResult, error)
+	OnDemandCommitEvicted(folder, file string) (OnDemandCommitResult, error)
 	OnDemandEvictLocal(folder, file string) (string, error)
 	OnDemandNotifyDeleted(folder, file string) (string, error)
 	OnDemandMarkMaterialized(folder, file string) (string, error)

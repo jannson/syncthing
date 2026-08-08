@@ -3720,6 +3720,26 @@ func (fake *Model) Invocations() map[string][][]interface{} {
 	return copiedInvocations
 }
 
+func (fake *Model) OnDemandCommitCreated(arg1 string, arg2 string) (model.OnDemandCommitResult, error) {
+	fake.recordInvocation("OnDemandCommitCreated", []interface{}{arg1, arg2})
+	return model.OnDemandCommitResult{}, nil
+}
+
+func (fake *Model) OnDemandCommitWritten(arg1 string, arg2 string) (model.OnDemandCommitResult, error) {
+	fake.recordInvocation("OnDemandCommitWritten", []interface{}{arg1, arg2})
+	return model.OnDemandCommitResult{}, nil
+}
+
+func (fake *Model) OnDemandCommitDeleted(arg1 string, arg2 string) (model.OnDemandCommitResult, error) {
+	fake.recordInvocation("OnDemandCommitDeleted", []interface{}{arg1, arg2})
+	return model.OnDemandCommitResult{}, nil
+}
+
+func (fake *Model) OnDemandCommitEvicted(arg1 string, arg2 string) (model.OnDemandCommitResult, error) {
+	fake.recordInvocation("OnDemandCommitEvicted", []interface{}{arg1, arg2})
+	return model.OnDemandCommitResult{}, nil
+}
+
 func (fake *Model) recordInvocation(key string, args []interface{}) {
 	fake.invocationsMutex.Lock()
 	defer fake.invocationsMutex.Unlock()

@@ -229,6 +229,61 @@ func TestOnDemandEvictLocalRemovesBytesAndKeepsMetadata(t *testing.T) {
 	}
 }
 
+func TestOnDemandCommitCreatedConfirmsLocalMetadata(t *testing.T) {
+	m, f, wcfgCancel := setupOnDemandSendReceiveFolder(t)
+	defer cleanupSRFolder(f, m, wcfgCancel)
+
+	name := "commit-created.txt"
+	writeOnDemandMaterializedFile(t, f, name, []byte("created"))
+
+	result, err := m.OnDemandCommitCreated(f.ID, name)
+	if err != nil {
+		t.Fatalf("OnDemandCommitCreated() error = %v", err)
+	}
+	if !result.Confirmed || result.Operation != "created" || result.State != "created" || result.Path != name || result.LocalRevision == "" || result.LocalSequence == 0 {
+		t.Fatalf("OnDemandCommitCreated() result = %#v", result)
+	}
+}
+
+func TestOnDemandCommitWrittenConfirmsLocalMetadata(t *testing.T) {
+	m, f, wcfgCancel := setupOnDemandSendReceiveFolder(t)
+	defer cleanupSRFolder(f, m, wcfgCancel)
+
+	name := "commit-written.txt"
+	writeOnDemandMaterializedFile(t, f, name, []byte("before"))
+	must(t, f.scanSubdirs(nil))
+	writeOnDemandMaterializedFile(t, f, name, []byte("after"))
+
+	result, err := m.OnDemandCommitWritten(f.ID, name)
+	if err != nil {
+		t.Fatalf("OnDemandCommitWritten() error = %v", err)
+	}
+	if !result.Confirmed || result.Operation != "written" || result.State != "written" || result.LocalRevision == "" || result.LocalSequence == 0 {
+		t.Fatalf("OnDemandCommitWritten() result = %#v", result)
+	}
+}
+
+func TestOnDemandCommitEvictedConfirmsMustRescanMetadata(t *testing.T) {
+	m, f, wcfgCancel := setupOnDemandSendReceiveFolder(t)
+	defer cleanupSRFolder(f, m, wcfgCancel)
+
+	name := "commit-evicted.txt"
+	writeOnDemandMaterializedFile(t, f, name, []byte("content"))
+	must(t, f.scanSubdirs(nil))
+
+	result, err := m.OnDemandCommitEvicted(f.ID, name)
+	if err != nil {
+		t.Fatalf("OnDemandCommitEvicted() error = %v", err)
+	}
+	if !result.Confirmed || result.Operation != "evicted" || result.State != "evicted" || result.LocalRevision == "" || result.LocalSequence == 0 {
+		t.Fatalf("OnDemandCommitEvicted() result = %#v", result)
+	}
+	file, ok := m.testCurrentFolderFile(f.ID, name)
+	if !ok || file.IsDeleted() || !file.MustRescan() {
+		t.Fatalf("evicted local metadata = %#v ok=%v", file, ok)
+	}
+}
+
 func TestOnDemandNotifyDeletedAllowsExplicitDelete(t *testing.T) {
 	m, f, wcfgCancel := setupOnDemandSendReceiveFolder(t)
 	defer cleanupSRFolder(f, m, wcfgCancel)
@@ -248,6 +303,28 @@ func TestOnDemandNotifyDeletedAllowsExplicitDelete(t *testing.T) {
 	}
 	if !file.IsDeleted() {
 		t.Fatal("explicit delete intent did not become a delete")
+	}
+}
+
+func TestOnDemandCommitDeletedConfirmsDeletedMetadata(t *testing.T) {
+	m, f, wcfgCancel := setupOnDemandSendReceiveFolder(t)
+	defer cleanupSRFolder(f, m, wcfgCancel)
+
+	name := "commit-deleted.txt"
+	writeOnDemandMaterializedFile(t, f, name, []byte("content"))
+	must(t, f.scanSubdirs(nil))
+	must(t, f.mtimefs.Remove(name))
+
+	result, err := m.OnDemandCommitDeleted(f.ID, name)
+	if err != nil {
+		t.Fatalf("OnDemandCommitDeleted() error = %v", err)
+	}
+	if !result.Confirmed || result.Operation != "deleted" || result.State != "deleted" || result.LocalRevision == "" || result.LocalSequence == 0 {
+		t.Fatalf("OnDemandCommitDeleted() result = %#v", result)
+	}
+	file, ok := m.testCurrentFolderFile(f.ID, name)
+	if !ok || !file.IsDeleted() {
+		t.Fatalf("deleted local metadata = %#v ok=%v", file, ok)
 	}
 }
 
