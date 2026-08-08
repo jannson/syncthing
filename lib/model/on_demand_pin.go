@@ -29,6 +29,8 @@ const (
 type OnDemandCommitResult struct {
 	Operation     string
 	Path          string
+	OldPath       string
+	NewPath       string
 	State         string
 	Confirmed     bool
 	LocalRevision string
@@ -223,6 +225,28 @@ func (m *model) OnDemandCommitWritten(folder, file string) (OnDemandCommitResult
 	return m.onDemandCommitChanged(folder, file, "written")
 }
 
+func (m *model) OnDemandCommitMkdir(folder, dir string) (OnDemandCommitResult, error) {
+	return m.onDemandCommitChanged(folder, dir, "mkdir")
+}
+
+func (m *model) OnDemandCommitRenamed(folder, oldFile, newFile string) (OnDemandCommitResult, error) {
+	return m.onDemandCommitRenamed(folder, oldFile, newFile, "renamed")
+}
+
+func (m *model) OnDemandCommitMoved(folder, oldFile, newFile string) (OnDemandCommitResult, error) {
+	return m.onDemandCommitRenamed(folder, oldFile, newFile, "moved")
+}
+
+func (m *model) OnDemandCommitMaterialized(folder, file string) (OnDemandCommitResult, error) {
+	state, err := m.OnDemandMarkMaterialized(folder, file)
+	if err != nil {
+		return OnDemandCommitResult{Operation: "materialized", Path: path.Clean(file), State: state, Reason: err.Error()}, err
+	}
+	return m.onDemandConfirmLocalMetadata(folder, path.Clean(file), "materialized", func(file protocol.FileInfo) bool {
+		return !file.IsDeleted()
+	})
+}
+
 func (m *model) OnDemandCommitDeleted(folder, file string) (OnDemandCommitResult, error) {
 	_, sr, name, err := m.onDemandCommitContext(folder, file, "deleted")
 	if err != nil {
@@ -284,6 +308,54 @@ func (m *model) onDemandCommitChanged(folder, file, operation string) (OnDemandC
 	return m.onDemandConfirmLocalMetadata(folder, name, operation, func(file protocol.FileInfo) bool {
 		return !file.IsDeleted()
 	})
+}
+
+func (m *model) onDemandCommitRenamed(folder, oldFile, newFile, operation string) (OnDemandCommitResult, error) {
+	_, sr, oldName, err := m.onDemandCommitContext(folder, oldFile, operation)
+	if err != nil {
+		return OnDemandCommitResult{Operation: operation, OldPath: path.Clean(oldFile), NewPath: path.Clean(newFile), State: "unknown", Reason: err.Error()}, err
+	}
+	newName := path.Clean(newFile)
+	if newName == "" || newName == "." {
+		err := errors.New(operation + " new path is required")
+		return OnDemandCommitResult{Operation: operation, OldPath: oldName, NewPath: newName, State: "unknown", Reason: err.Error()}, err
+	}
+	if err := sr.scanSubdirs(onDemandExactScanClosure(oldName, newName)); err != nil {
+		return OnDemandCommitResult{Operation: operation, OldPath: oldName, NewPath: newName, State: "scanFailed", Reason: err.Error()}, err
+	}
+	result := OnDemandCommitResult{
+		Operation: operation,
+		Path:      newName,
+		OldPath:   oldName,
+		NewPath:   newName,
+		State:     operation,
+	}
+	oldInfo, oldOK, err := m.CurrentFolderFile(folder, oldName)
+	if err != nil {
+		result.State = "metadataError"
+		result.Reason = err.Error()
+		return result, err
+	}
+	newInfo, newOK, err := m.CurrentFolderFile(folder, newName)
+	if err != nil {
+		result.State = "metadataError"
+		result.Reason = err.Error()
+		return result, err
+	}
+	if !newOK || newInfo.IsDeleted() {
+		result.State = "metadataMissing"
+		result.Reason = "local metadata did not contain renamed destination"
+		return result, nil
+	}
+	if oldOK && !oldInfo.IsDeleted() {
+		result.State = "metadataMismatch"
+		result.Reason = "local metadata still contains renamed source as live path"
+		return result, nil
+	}
+	result.LocalRevision = newInfo.Version.String()
+	result.LocalSequence = newInfo.Sequence
+	result.Confirmed = true
+	return result, nil
 }
 
 func (m *model) onDemandCommitContext(folder, file, operation string) (config.FolderConfiguration, *sendReceiveFolder, string, error) {

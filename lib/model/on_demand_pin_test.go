@@ -263,6 +263,72 @@ func TestOnDemandCommitWrittenConfirmsLocalMetadata(t *testing.T) {
 	}
 }
 
+func TestOnDemandCommitMkdirConfirmsLocalMetadata(t *testing.T) {
+	m, f, wcfgCancel := setupOnDemandSendReceiveFolder(t)
+	defer cleanupSRFolder(f, m, wcfgCancel)
+
+	name := "commit-mkdir"
+	must(t, f.mtimefs.Mkdir(name, 0o755))
+
+	result, err := m.OnDemandCommitMkdir(f.ID, name)
+	if err != nil {
+		t.Fatalf("OnDemandCommitMkdir() error = %v", err)
+	}
+	if !result.Confirmed || result.Operation != "mkdir" || result.State != "mkdir" || result.Path != name || result.LocalRevision == "" || result.LocalSequence == 0 {
+		t.Fatalf("OnDemandCommitMkdir() result = %#v", result)
+	}
+	file, ok := m.testCurrentFolderFile(f.ID, name)
+	if !ok || !file.IsDirectory() || file.IsDeleted() {
+		t.Fatalf("mkdir local metadata = %#v ok=%v", file, ok)
+	}
+}
+
+func TestOnDemandCommitRenamedConfirmsOldAndNewMetadata(t *testing.T) {
+	m, f, wcfgCancel := setupOnDemandSendReceiveFolder(t)
+	defer cleanupSRFolder(f, m, wcfgCancel)
+
+	oldName := "commit-rename-old.txt"
+	newName := "commit-rename-new.txt"
+	writeOnDemandMaterializedFile(t, f, oldName, []byte("before"))
+	must(t, f.scanSubdirs(nil))
+	must(t, f.mtimefs.Rename(oldName, newName))
+
+	result, err := m.OnDemandCommitRenamed(f.ID, oldName, newName)
+	if err != nil {
+		t.Fatalf("OnDemandCommitRenamed() error = %v", err)
+	}
+	if !result.Confirmed || result.Operation != "renamed" || result.State != "renamed" || result.OldPath != oldName || result.NewPath != newName || result.LocalRevision == "" || result.LocalSequence == 0 {
+		t.Fatalf("OnDemandCommitRenamed() result = %#v", result)
+	}
+	oldInfo, oldOK := m.testCurrentFolderFile(f.ID, oldName)
+	newInfo, newOK := m.testCurrentFolderFile(f.ID, newName)
+	if oldOK && !oldInfo.IsDeleted() {
+		t.Fatalf("old local metadata still live = %#v", oldInfo)
+	}
+	if !newOK || newInfo.IsDeleted() {
+		t.Fatalf("new local metadata = %#v ok=%v", newInfo, newOK)
+	}
+}
+
+func TestOnDemandCommitMaterializedConfirmsLocalMetadata(t *testing.T) {
+	m, f, wcfgCancel := setupOnDemandSendReceiveFolder(t)
+	defer cleanupSRFolder(f, m, wcfgCancel)
+
+	name := "commit-materialized.txt"
+	content := []byte("content")
+	writeOnDemandMaterializedFile(t, f, name, content)
+	remote := remoteFileInfo(t, f, name, content, device1.Short())
+	must(t, m.Index(device1, f.ID, []protocol.FileInfo{remote}))
+
+	result, err := m.OnDemandCommitMaterialized(f.ID, name)
+	if err != nil {
+		t.Fatalf("OnDemandCommitMaterialized() error = %v", err)
+	}
+	if !result.Confirmed || result.Operation != "materialized" || result.State != "materialized" || result.Path != name || result.LocalRevision == "" || result.LocalSequence == 0 {
+		t.Fatalf("OnDemandCommitMaterialized() result = %#v", result)
+	}
+}
+
 func TestOnDemandCommitEvictedConfirmsMustRescanMetadata(t *testing.T) {
 	m, f, wcfgCancel := setupOnDemandSendReceiveFolder(t)
 	defer cleanupSRFolder(f, m, wcfgCancel)

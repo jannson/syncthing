@@ -64,6 +64,26 @@ recalculation. This order matters:
 - path-order repair must rebuild from the repaired global truth;
 - metadata counts do not depend on path-order entries.
 
+### Compatibility Gate
+
+The startup compatibility rule is:
+
+1. Old database with no path-order keys: accept open, then rebuild on metadata
+   check before using the index as a trusted list source.
+2. Database with partial path-order keys: detect `Missing`, rebuild the folder
+   prefix from global metadata, and retry future list calls against the rebuilt
+   derived index.
+3. Database with extra path-order keys: detect `Extra`, delete the folder
+   path-order prefix, rebuild from global metadata, and never delete global
+   metadata because of the extra derived key.
+4. Database with mismatched key/value: detect `Mismatched`, rebuild, and keep
+   global metadata authoritative for version and conflict decisions.
+
+If this gate fails, the caller must treat path-order listing as unavailable
+instead of silently falling back to an inconsistent derived namespace. A later
+repair pass can rebuild the index because all data needed for rebuild lives in
+global metadata.
+
 ## Failure Handling
 
 If path-order check or rebuild fails, metadata loading fails with a wrapped
@@ -93,9 +113,20 @@ Benchmarks in `lib/db/benchmark_test.go` compare:
 
 - `BenchmarkGlobalPathOrderChildrenDeepTree`
 - `BenchmarkGlobalPrefixDirectChildrenDeepTree`
+- `BenchmarkGlobalPathOrderChildrenLargeTree`
+- `BenchmarkGlobalPrefixDirectChildrenLargeTree`
+- `BenchmarkGlobalPathOrderChildrenHugeTree`
+- `BenchmarkGlobalPrefixDirectChildrenHugeTree`
+- `BenchmarkGlobalPrefixSubtreeLargeTree`
+- `BenchmarkGlobalPathStatLargeTree`
 
 The benchmark fixture has a directory with direct files, direct directories,
 and many nested files below those direct directories.
+
+The huge fixture intentionally creates a much larger sibling/deep-descendant
+mix so regressions are visible before on-demand UI folders reach production
+scale. These benchmarks are not correctness tests for version merge; they only
+measure derived index lookup cost.
 
 ## Operational Risks
 
