@@ -9,35 +9,12 @@ package model
 import (
 	"bytes"
 	"context"
-	"reflect"
 	"testing"
 
 	"github.com/syncthing/syncthing/lib/config"
 	"github.com/syncthing/syncthing/lib/protocol"
 	"github.com/syncthing/syncthing/lib/scanner"
 )
-
-func TestOnDemandExactScanClosureIncludesParentsAndLeaf(t *testing.T) {
-	got := onDemandExactScanClosure("a/b/c.txt")
-	want := []string{"a", "a/b", "a/b/c.txt"}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("closure = %#v, want %#v", got, want)
-	}
-}
-
-func TestOnDemandExactScanClosureCleansAndDeduplicates(t *testing.T) {
-	got := onDemandExactScanClosure("a//b/", "a/b/c.txt", "a/b/c.txt")
-	want := []string{"a", "a/b", "a/b/c.txt"}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("closure = %#v, want %#v", got, want)
-	}
-}
-
-func TestOnDemandExactScanClosureSkipsRootLikePaths(t *testing.T) {
-	if got := onDemandExactScanClosure("", "."); len(got) != 0 {
-		t.Fatalf("closure = %#v, want empty", got)
-	}
-}
 
 func TestOnDemandPinRegistryStatusAndPullPolicy(t *testing.T) {
 	registry := newOnDemandPinRegistry()
@@ -245,6 +222,23 @@ func TestOnDemandCommitCreatedConfirmsLocalMetadata(t *testing.T) {
 	}
 }
 
+func TestOnDemandCommitCreatedDoesNotUseFolderScanner(t *testing.T) {
+	m, f, wcfgCancel := setupOnDemandSendReceiveFolder(t)
+	defer cleanupSRFolder(f, m, wcfgCancel)
+
+	name := "commit-created-no-scanner.txt"
+	writeOnDemandMaterializedFile(t, f, name, []byte("created"))
+	cancelFolderContext(f)
+
+	result, err := m.OnDemandCommitCreated(f.ID, name)
+	if err != nil {
+		t.Fatalf("OnDemandCommitCreated() error = %v", err)
+	}
+	if !result.Confirmed || result.Operation != "created" {
+		t.Fatalf("OnDemandCommitCreated() result = %#v", result)
+	}
+}
+
 func TestOnDemandCommitWrittenConfirmsLocalMetadata(t *testing.T) {
 	m, f, wcfgCancel := setupOnDemandSendReceiveFolder(t)
 	defer cleanupSRFolder(f, m, wcfgCancel)
@@ -260,6 +254,28 @@ func TestOnDemandCommitWrittenConfirmsLocalMetadata(t *testing.T) {
 	}
 	if !result.Confirmed || result.Operation != "written" || result.State != "written" || result.LocalRevision == "" || result.LocalSequence == 0 {
 		t.Fatalf("OnDemandCommitWritten() result = %#v", result)
+	}
+}
+
+func TestOnDemandCommitWrittenDoesNotUseFolderScanner(t *testing.T) {
+	m, f, wcfgCancel := setupOnDemandSendReceiveFolder(t)
+	defer cleanupSRFolder(f, m, wcfgCancel)
+
+	name := "commit-written-no-scanner.txt"
+	writeOnDemandMaterializedFile(t, f, name, []byte("before"))
+	created, err := m.OnDemandCommitCreated(f.ID, name)
+	if err != nil || !created.Confirmed {
+		t.Fatalf("OnDemandCommitCreated() result=%#v err=%v", created, err)
+	}
+	writeOnDemandMaterializedFile(t, f, name, []byte("after"))
+	cancelFolderContext(f)
+
+	result, err := m.OnDemandCommitWritten(f.ID, name)
+	if err != nil {
+		t.Fatalf("OnDemandCommitWritten() error = %v", err)
+	}
+	if !result.Confirmed || result.Operation != "written" || result.LocalRevision == created.LocalRevision {
+		t.Fatalf("OnDemandCommitWritten() result = %#v created=%#v", result, created)
 	}
 }
 
@@ -346,6 +362,23 @@ func TestOnDemandCommitMkdirConfirmsLocalMetadata(t *testing.T) {
 	}
 }
 
+func TestOnDemandCommitMkdirDoesNotUseFolderScanner(t *testing.T) {
+	m, f, wcfgCancel := setupOnDemandSendReceiveFolder(t)
+	defer cleanupSRFolder(f, m, wcfgCancel)
+
+	name := "commit-mkdir-no-scanner"
+	must(t, f.mtimefs.Mkdir(name, 0o755))
+	cancelFolderContext(f)
+
+	result, err := m.OnDemandCommitMkdir(f.ID, name)
+	if err != nil {
+		t.Fatalf("OnDemandCommitMkdir() error = %v", err)
+	}
+	if !result.Confirmed || result.Operation != "mkdir" {
+		t.Fatalf("OnDemandCommitMkdir() result = %#v", result)
+	}
+}
+
 func TestOnDemandCommitRenamedConfirmsOldAndNewMetadata(t *testing.T) {
 	m, f, wcfgCancel := setupOnDemandSendReceiveFolder(t)
 	defer cleanupSRFolder(f, m, wcfgCancel)
@@ -362,6 +395,39 @@ func TestOnDemandCommitRenamedConfirmsOldAndNewMetadata(t *testing.T) {
 	}
 	if !result.Confirmed || result.Operation != "renamed" || result.State != "renamed" || result.OldPath != oldName || result.NewPath != newName || result.LocalRevision == "" || result.LocalSequence == 0 {
 		t.Fatalf("OnDemandCommitRenamed() result = %#v", result)
+	}
+	oldInfo, oldOK := m.testCurrentFolderFile(f.ID, oldName)
+	newInfo, newOK := m.testCurrentFolderFile(f.ID, newName)
+	if oldOK && !oldInfo.IsDeleted() {
+		t.Fatalf("old local metadata still live = %#v", oldInfo)
+	}
+	if !newOK || newInfo.IsDeleted() {
+		t.Fatalf("new local metadata = %#v ok=%v", newInfo, newOK)
+	}
+}
+
+func TestOnDemandCommitMovedDoesNotUseFolderScanner(t *testing.T) {
+	m, f, wcfgCancel := setupOnDemandSendReceiveFolder(t)
+	defer cleanupSRFolder(f, m, wcfgCancel)
+
+	oldName := "commit-move-old.txt"
+	newDir := "commit-move-dir"
+	newName := newDir + "/commit-move-new.txt"
+	writeOnDemandMaterializedFile(t, f, oldName, []byte("before"))
+	created, err := m.OnDemandCommitCreated(f.ID, oldName)
+	if err != nil || !created.Confirmed {
+		t.Fatalf("OnDemandCommitCreated() result=%#v err=%v", created, err)
+	}
+	must(t, f.mtimefs.Mkdir(newDir, 0o755))
+	must(t, f.mtimefs.Rename(oldName, newName))
+	cancelFolderContext(f)
+
+	result, err := m.OnDemandCommitMoved(f.ID, oldName, newName)
+	if err != nil {
+		t.Fatalf("OnDemandCommitMoved() error = %v", err)
+	}
+	if !result.Confirmed || result.Operation != "moved" || result.OldPath != oldName || result.NewPath != newName {
+		t.Fatalf("OnDemandCommitMoved() result = %#v", result)
 	}
 	oldInfo, oldOK := m.testCurrentFolderFile(f.ID, oldName)
 	newInfo, newOK := m.testCurrentFolderFile(f.ID, newName)
@@ -441,6 +507,27 @@ func TestOnDemandCommitEvictedConfirmsMustRescanMetadata(t *testing.T) {
 	}
 }
 
+func TestOnDemandCommitEvictedDoesNotUseFolderScanner(t *testing.T) {
+	m, f, wcfgCancel := setupOnDemandSendReceiveFolder(t)
+	defer cleanupSRFolder(f, m, wcfgCancel)
+
+	name := "commit-evicted-no-scanner.txt"
+	writeOnDemandMaterializedFile(t, f, name, []byte("content"))
+	created, err := m.OnDemandCommitCreated(f.ID, name)
+	if err != nil || !created.Confirmed {
+		t.Fatalf("OnDemandCommitCreated() result=%#v err=%v", created, err)
+	}
+	cancelFolderContext(f)
+
+	result, err := m.OnDemandCommitEvicted(f.ID, name)
+	if err != nil {
+		t.Fatalf("OnDemandCommitEvicted() error = %v", err)
+	}
+	if !result.Confirmed || result.Operation != "evicted" {
+		t.Fatalf("OnDemandCommitEvicted() result = %#v", result)
+	}
+}
+
 func TestOnDemandNotifyDeletedAllowsExplicitDelete(t *testing.T) {
 	m, f, wcfgCancel := setupOnDemandSendReceiveFolder(t)
 	defer cleanupSRFolder(f, m, wcfgCancel)
@@ -482,6 +569,28 @@ func TestOnDemandCommitDeletedConfirmsDeletedMetadata(t *testing.T) {
 	file, ok := m.testCurrentFolderFile(f.ID, name)
 	if !ok || !file.IsDeleted() {
 		t.Fatalf("deleted local metadata = %#v ok=%v", file, ok)
+	}
+}
+
+func TestOnDemandCommitDeletedDoesNotUseFolderScanner(t *testing.T) {
+	m, f, wcfgCancel := setupOnDemandSendReceiveFolder(t)
+	defer cleanupSRFolder(f, m, wcfgCancel)
+
+	name := "commit-deleted-no-scanner.txt"
+	writeOnDemandMaterializedFile(t, f, name, []byte("content"))
+	created, err := m.OnDemandCommitCreated(f.ID, name)
+	if err != nil || !created.Confirmed {
+		t.Fatalf("OnDemandCommitCreated() result=%#v err=%v", created, err)
+	}
+	must(t, f.mtimefs.Remove(name))
+	cancelFolderContext(f)
+
+	result, err := m.OnDemandCommitDeleted(f.ID, name)
+	if err != nil {
+		t.Fatalf("OnDemandCommitDeleted() error = %v", err)
+	}
+	if !result.Confirmed || result.Operation != "deleted" {
+		t.Fatalf("OnDemandCommitDeleted() result = %#v", result)
 	}
 }
 
@@ -550,6 +659,12 @@ func setupOnDemandSendReceiveFolder(t testing.TB, files ...protocol.FileInfo) (*
 	}
 
 	return model, f, wCancel
+}
+
+func cancelFolderContext(f *sendReceiveFolder) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	f.ctx = ctx
 }
 
 func processNeededForTest(t *testing.T, f *sendReceiveFolder) int {

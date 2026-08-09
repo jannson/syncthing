@@ -7,13 +7,16 @@
 package model
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"path"
 	"strings"
 	"sync"
 
 	"github.com/syncthing/syncthing/lib/config"
 	"github.com/syncthing/syncthing/lib/protocol"
+	"github.com/syncthing/syncthing/lib/scanner"
 )
 
 type onDemandPinStatus int
@@ -172,6 +175,29 @@ func (r *onDemandDeleteIntentRegistry) Add(folder, name string) {
 	folderIntents[name] = struct{}{}
 }
 
+func (r *onDemandDeleteIntentRegistry) Consume(folder, name string) bool {
+	if r == nil || folder == "" || name == "" {
+		return false
+	}
+	name = path.Clean(name)
+
+	r.mut.Lock()
+	defer r.mut.Unlock()
+
+	folderIntents, ok := r.intents[folder]
+	if !ok {
+		return false
+	}
+	if _, ok := folderIntents[name]; !ok {
+		return false
+	}
+	delete(folderIntents, name)
+	if len(folderIntents) == 0 {
+		delete(r.intents, folder)
+	}
+	return true
+}
+
 func (r *onDemandDeleteIntentRegistry) folderPolicy(folder string) deleteIntentPolicy {
 	return onDemandFolderDeleteIntentPolicy{registry: r, folder: folder}
 }
@@ -185,23 +211,7 @@ func (p onDemandFolderDeleteIntentPolicy) ShouldDelete(name string) bool {
 	if p.registry == nil || p.folder == "" || name == "" {
 		return false
 	}
-	name = path.Clean(name)
-
-	p.registry.mut.Lock()
-	defer p.registry.mut.Unlock()
-
-	folderIntents, ok := p.registry.intents[p.folder]
-	if !ok {
-		return false
-	}
-	if _, ok := folderIntents[name]; !ok {
-		return false
-	}
-	delete(folderIntents, name)
-	if len(folderIntents) == 0 {
-		delete(p.registry.intents, p.folder)
-	}
-	return true
+	return p.registry.Consume(p.folder, name)
 }
 
 func (m *model) OnDemandPin(folder, file string) string {
@@ -304,9 +314,18 @@ func (m *model) onDemandCommitDeleted(folder string, req OnDemandCommitRequest) 
 		return OnDemandCommitResult{Operation: "deleted", Path: name, State: "unknown", Reason: err.Error()}, err
 	}
 	m.onDemandDeletes.Add(folder, name)
-	if err := sr.scanSubdirs(onDemandExactScanClosure(name)); err != nil {
-		return OnDemandCommitResult{Operation: "deleted", Path: name, State: "scanFailed", Reason: err.Error()}, err
+	m.onDemandDeletes.Consume(folder, name)
+	current, ok, err := m.CurrentFolderFile(folder, name)
+	if err != nil {
+		return OnDemandCommitResult{Operation: "deleted", Path: name, State: "metadataError", Reason: err.Error()}, err
 	}
+	if !ok {
+		return OnDemandCommitResult{Operation: "deleted", Path: name, State: "metadataMissing", Reason: "local metadata did not contain delete target"}, nil
+	}
+	deleted := current
+	deleted.SetDeleted(sr.shortID)
+	deleted.LocalFlags = sr.localFlags
+	sr.updateLocalsFromOnDemandCommit([]protocol.FileInfo{deleted})
 	return m.onDemandConfirmLocalMetadata(folder, name, req, "deleted", func(file protocol.FileInfo) bool {
 		return file.IsDeleted()
 	})
@@ -327,9 +346,17 @@ func (m *model) onDemandCommitEvicted(folder string, req OnDemandCommitRequest) 
 	if err := cfg.Filesystem().Remove(name); err != nil {
 		return OnDemandCommitResult{Operation: "evicted", Path: name, State: "removeFailed", Reason: err.Error()}, err
 	}
-	if err := sr.scanSubdirs(onDemandExactScanClosure(name)); err != nil {
-		return OnDemandCommitResult{Operation: "evicted", Path: name, State: "scanFailed", Reason: err.Error()}, err
+	current, ok, err := m.CurrentFolderFile(folder, name)
+	if err != nil {
+		return OnDemandCommitResult{Operation: "evicted", Path: name, State: "metadataError", Reason: err.Error()}, err
 	}
+	if !ok {
+		return OnDemandCommitResult{Operation: "evicted", Path: name, State: "metadataMissing", Reason: "local metadata did not contain evict target"}, nil
+	}
+	evicted := current
+	evicted.SetMustRescan()
+	evicted.LocalFlags |= sr.localFlags
+	sr.updateLocalsFromOnDemandCommit([]protocol.FileInfo{evicted})
 	return m.onDemandConfirmLocalMetadata(folder, name, req, "evicted", func(file protocol.FileInfo) bool {
 		return !file.IsDeleted() && file.MustRescan()
 	})
@@ -363,9 +390,11 @@ func (m *model) onDemandCommitChanged(folder, file string, req OnDemandCommitReq
 	} else if result, ok := m.onDemandCheckBaseRevision(folder, name, req, operation); !ok {
 		return result, nil
 	}
-	if err := sr.scanSubdirs(onDemandExactScanClosure(name)); err != nil {
-		return OnDemandCommitResult{Operation: operation, Path: name, State: "scanFailed", Reason: err.Error()}, err
+	info, err := m.onDemandBuildLocalFileInfo(folder, sr, name)
+	if err != nil {
+		return OnDemandCommitResult{Operation: operation, Path: name, State: "metadataCommitFailed", Reason: err.Error()}, err
 	}
+	sr.updateLocalsFromOnDemandCommit([]protocol.FileInfo{info})
 	return m.onDemandConfirmLocalMetadata(folder, name, req, operation, func(file protocol.FileInfo) bool {
 		return !file.IsDeleted()
 	})
@@ -386,9 +415,22 @@ func (m *model) onDemandCommitRenamed(folder, oldFile, newFile string, req OnDem
 		result.NewPath = newName
 		return result, nil
 	}
-	if err := sr.scanSubdirs(onDemandExactScanClosure(oldName, newName)); err != nil {
-		return OnDemandCommitResult{Operation: operation, OldPath: oldName, NewPath: newName, State: "scanFailed", Reason: err.Error()}, err
+	newInfo, err := m.onDemandBuildLocalFileInfo(folder, sr, newName)
+	if err != nil {
+		return OnDemandCommitResult{Operation: operation, OldPath: oldName, NewPath: newName, State: "metadataCommitFailed", Reason: err.Error()}, err
 	}
+	oldInfo, oldOK, err := m.CurrentFolderFile(folder, oldName)
+	if err != nil {
+		return OnDemandCommitResult{Operation: operation, OldPath: oldName, NewPath: newName, State: "metadataError", Reason: err.Error()}, err
+	}
+	updates := []protocol.FileInfo{newInfo}
+	if oldOK {
+		deletedOld := oldInfo
+		deletedOld.SetDeleted(sr.shortID)
+		deletedOld.LocalFlags = sr.localFlags
+		updates = append(updates, deletedOld)
+	}
+	sr.updateLocalsFromOnDemandCommit(updates)
 	result := OnDemandCommitResult{
 		Operation: operation,
 		Path:      newName,
@@ -396,7 +438,7 @@ func (m *model) onDemandCommitRenamed(folder, oldFile, newFile string, req OnDem
 		NewPath:   newName,
 		State:     operation,
 	}
-	oldInfo, oldOK, err := m.CurrentFolderFile(folder, oldName)
+	oldInfo, oldOK, err = m.CurrentFolderFile(folder, oldName)
 	if err != nil {
 		result.State = "metadataError"
 		result.Reason = err.Error()
@@ -427,6 +469,57 @@ func (m *model) onDemandCommitRenamed(folder, oldFile, newFile string, req OnDem
 	}
 	result.Confirmed = true
 	return result, nil
+}
+
+func (m *model) onDemandBuildLocalFileInfo(folder string, sr *sendReceiveFolder, name string) (protocol.FileInfo, error) {
+	info, err := sr.mtimefs.Lstat(name)
+	if err != nil {
+		return protocol.FileInfo{}, err
+	}
+	if !info.IsDir() && !info.IsRegular() && !info.IsSymlink() {
+		return protocol.FileInfo{}, fmt.Errorf("on-demand commit path %q is not a regular file, directory, or symlink", name)
+	}
+	current, hasCurrent, err := m.CurrentFolderFile(folder, name)
+	if err != nil {
+		return protocol.FileInfo{}, err
+	}
+	file, err := scanner.CreateFileInfo(info, name, sr.mtimefs)
+	if err != nil {
+		return protocol.FileInfo{}, err
+	}
+	file.Version = current.Version.Update(sr.shortID)
+	file.ModifiedBy = sr.shortID
+	file.LocalFlags = sr.localFlags
+	file.NoPermissions = sr.IgnorePerms
+	if hasCurrent && current.ShouldConflict() {
+		file.Version = file.Version.DropOthers(sr.shortID)
+	}
+	if info.IsRegular() {
+		blockSize := protocol.BlockSize(info.Size())
+		if hasCurrent {
+			curBlockSize := current.BlockSize()
+			if blockSize > curBlockSize && blockSize/curBlockSize <= 2 {
+				blockSize = curBlockSize
+			} else if curBlockSize > blockSize && curBlockSize/blockSize <= 2 {
+				blockSize = curBlockSize
+			}
+		}
+		if hasCurrent && current.IsEquivalentOptional(file, sr.modTimeWindow, sr.IgnorePerms, true, sr.localFlags) {
+			return current, nil
+		}
+		blocks, err := scanner.HashFile(context.Background(), sr.mtimefs, name, blockSize, nil, true)
+		if err != nil {
+			return protocol.FileInfo{}, err
+		}
+		file.RawBlockSize = blockSize
+		file.Blocks = blocks
+	} else if hasCurrent && current.IsEquivalentOptional(file, sr.modTimeWindow, sr.IgnorePerms, true, sr.localFlags) {
+		return current, nil
+	}
+	if file.IsSymlink() && !sr.mtimefs.SymlinksSupported() {
+		file.SetUnsupported()
+	}
+	return file, nil
 }
 
 func (m *model) onDemandCommitContext(folder, file, operation string) (config.FolderConfiguration, *sendReceiveFolder, string, error) {
@@ -516,33 +609,6 @@ func onDemandExpectedMetadataMatches(file protocol.FileInfo, req OnDemandCommitR
 		return false
 	}
 	return true
-}
-
-func onDemandExactScanClosure(paths ...string) []string {
-	seen := make(map[string]struct{}, len(paths)*2)
-	out := make([]string, 0, len(paths))
-	add := func(name string) {
-		name = path.Clean(name)
-		if name == "" || name == "." {
-			return
-		}
-		if _, ok := seen[name]; ok {
-			return
-		}
-		seen[name] = struct{}{}
-		out = append(out, name)
-	}
-	for _, raw := range paths {
-		name := path.Clean(raw)
-		if name == "" || name == "." {
-			continue
-		}
-		parts := strings.Split(name, "/")
-		for i := 1; i <= len(parts); i++ {
-			add(strings.Join(parts[:i], "/"))
-		}
-	}
-	return out
 }
 
 func (m *model) onDemandFolder(folder string) (config.FolderConfiguration, *sendReceiveFolder, error) {
