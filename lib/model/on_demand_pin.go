@@ -51,6 +51,7 @@ type OnDemandCommitRequest struct {
 	ExpectedSizeSet    bool
 	ExpectedModTimeNS  int64
 	ExpectedModTimeSet bool
+	MetadataOnly       bool
 }
 
 func (s onDemandPinStatus) String() string {
@@ -410,6 +411,14 @@ func (m *model) onDemandCommitRenamed(folder, oldFile, newFile string, req OnDem
 		err := errors.New(operation + " new path is required")
 		return OnDemandCommitResult{Operation: operation, OldPath: oldName, NewPath: newName, State: "unknown", Reason: err.Error()}, err
 	}
+	if req.MetadataOnly {
+		if result, ok := m.onDemandCheckMetadataOnlyBaseRevision(folder, oldName, req, operation); !ok {
+			result.OldPath = oldName
+			result.NewPath = newName
+			return result, nil
+		}
+		return m.onDemandCommitRenamedMetadataOnly(folder, sr, oldName, newName, req, operation)
+	}
 	if result, ok := m.onDemandCheckBaseRevision(folder, oldName, req, operation); !ok {
 		result.OldPath = oldName
 		result.NewPath = newName
@@ -439,6 +448,100 @@ func (m *model) onDemandCommitRenamed(folder, oldFile, newFile string, req OnDem
 		State:     operation,
 	}
 	oldInfo, oldOK, err = m.CurrentFolderFile(folder, oldName)
+	if err != nil {
+		result.State = "metadataError"
+		result.Reason = err.Error()
+		return result, err
+	}
+	newInfo, newOK, err := m.CurrentFolderFile(folder, newName)
+	if err != nil {
+		result.State = "metadataError"
+		result.Reason = err.Error()
+		return result, err
+	}
+	if !newOK || newInfo.IsDeleted() {
+		result.State = "metadataMissing"
+		result.Reason = "local metadata did not contain renamed destination"
+		return result, nil
+	}
+	if oldOK && !oldInfo.IsDeleted() {
+		result.State = "metadataMismatch"
+		result.Reason = "local metadata still contains renamed source as live path"
+		return result, nil
+	}
+	result.LocalRevision = newInfo.Version.String()
+	result.LocalSequence = newInfo.Sequence
+	if !onDemandExpectedMetadataMatches(newInfo, req) {
+		result.State = "metadataMismatch"
+		result.Reason = "local metadata did not match committed expected fields"
+		return result, nil
+	}
+	result.Confirmed = true
+	return result, nil
+}
+
+func (m *model) onDemandCommitRenamedMetadataOnly(folder string, sr *sendReceiveFolder, oldName, newName string, req OnDemandCommitRequest, operation string) (OnDemandCommitResult, error) {
+	if result, ok := m.onDemandCheckRenameTarget(folder, newName, operation); !ok {
+		result.OldPath = oldName
+		result.NewPath = newName
+		return result, nil
+	}
+	oldInfo, oldOK, err := m.onDemandMetadataOnlySource(folder, oldName)
+	if err != nil {
+		return OnDemandCommitResult{Operation: operation, OldPath: oldName, NewPath: newName, State: "metadataError", Reason: err.Error()}, err
+	}
+	if !oldOK || oldInfo.IsDeleted() {
+		return OnDemandCommitResult{Operation: operation, OldPath: oldName, NewPath: newName, State: "metadataMissing", Reason: "source metadata did not contain live path"}, nil
+	}
+	if oldInfo.IsDirectory() {
+		return OnDemandCommitResult{Operation: operation, OldPath: oldName, NewPath: newName, State: "unsupported", Reason: "metadata-only directory rename is not supported"}, nil
+	}
+	newInfo := oldInfo
+	newInfo.Name = newName
+	newInfo.Version = oldInfo.Version.Update(sr.shortID)
+	newInfo.ModifiedBy = sr.shortID
+	newInfo.LocalFlags = sr.localFlags
+	newInfo.NoPermissions = sr.IgnorePerms
+	if !onDemandExpectedMetadataMatches(newInfo, req) {
+		return OnDemandCommitResult{Operation: operation, OldPath: oldName, NewPath: newName, State: "metadataMismatch", Reason: "source metadata did not match committed expected fields"}, nil
+	}
+	deletedOld := oldInfo
+	deletedOld.SetDeleted(sr.shortID)
+	deletedOld.LocalFlags = sr.localFlags
+	sr.updateLocalsFromOnDemandCommit([]protocol.FileInfo{newInfo, deletedOld})
+	return m.onDemandConfirmRenamedLocalMetadata(folder, oldName, newName, req, operation)
+}
+
+func (m *model) onDemandMetadataOnlySource(folder, name string) (protocol.FileInfo, bool, error) {
+	local, localOK, err := m.CurrentFolderFile(folder, name)
+	if err != nil {
+		return protocol.FileInfo{}, false, err
+	}
+	global, globalOK, err := m.CurrentGlobalFile(folder, name)
+	if err != nil {
+		return protocol.FileInfo{}, false, err
+	}
+	if localOK && !local.IsDeleted() && !local.IsInvalid() {
+		return local, true, nil
+	}
+	if globalOK && !global.IsDeleted() && !global.IsInvalid() {
+		return global, true, nil
+	}
+	if localOK && !local.IsDeleted() {
+		return local, true, nil
+	}
+	return protocol.FileInfo{}, false, nil
+}
+
+func (m *model) onDemandConfirmRenamedLocalMetadata(folder, oldName, newName string, req OnDemandCommitRequest, operation string) (OnDemandCommitResult, error) {
+	result := OnDemandCommitResult{
+		Operation: operation,
+		Path:      newName,
+		OldPath:   oldName,
+		NewPath:   newName,
+		State:     operation,
+	}
+	oldInfo, oldOK, err := m.CurrentFolderFile(folder, oldName)
 	if err != nil {
 		result.State = "metadataError"
 		result.Reason = err.Error()
@@ -576,6 +679,35 @@ func (m *model) onDemandCheckCreateTarget(folder, name string, req OnDemandCommi
 	}
 	if file, ok, err := m.CurrentGlobalFile(folder, name); err == nil && ok && !file.IsDeleted() {
 		return OnDemandCommitResult{Operation: "created", Path: name, State: "baseMismatch", Reason: "create target already has live global metadata"}, false
+	}
+	return OnDemandCommitResult{}, true
+}
+
+func (m *model) onDemandCheckRenameTarget(folder, name string, operation string) (OnDemandCommitResult, bool) {
+	if file, ok, err := m.CurrentFolderFile(folder, name); err != nil {
+		return OnDemandCommitResult{Operation: operation, Path: name, State: "metadataError", Reason: err.Error()}, false
+	} else if ok && !file.IsDeleted() {
+		return OnDemandCommitResult{Operation: operation, Path: name, State: "targetExists", Reason: "target path already exists in local metadata"}, false
+	}
+	if file, ok, err := m.CurrentGlobalFile(folder, name); err != nil {
+		return OnDemandCommitResult{Operation: operation, Path: name, State: "metadataError", Reason: err.Error()}, false
+	} else if ok && !file.IsDeleted() {
+		return OnDemandCommitResult{Operation: operation, Path: name, State: "targetExists", Reason: "target path already exists in global metadata"}, false
+	}
+	return OnDemandCommitResult{}, true
+}
+
+func (m *model) onDemandCheckMetadataOnlyBaseRevision(folder, name string, req OnDemandCommitRequest, operation string) (OnDemandCommitResult, bool) {
+	base := strings.TrimSpace(req.BaseRevision)
+	if base == "" {
+		return OnDemandCommitResult{}, true
+	}
+	file, ok, err := m.onDemandMetadataOnlySource(folder, name)
+	if err != nil {
+		return OnDemandCommitResult{Operation: operation, Path: name, State: "metadataError", Reason: err.Error()}, false
+	}
+	if !ok || strings.TrimSpace(file.Version.String()) != base {
+		return OnDemandCommitResult{Operation: operation, Path: name, State: "baseMismatch", Reason: "base revision does not match current metadata"}, false
 	}
 	return OnDemandCommitResult{}, true
 }

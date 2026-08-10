@@ -467,6 +467,76 @@ func TestOnDemandCommitRenamedAcceptsBaseRevisionWhitespace(t *testing.T) {
 	}
 }
 
+func TestOnDemandCommitRenamedMetadataOnlyKeepsDestinationContentMetadata(t *testing.T) {
+	m, f, wcfgCancel := setupOnDemandSendReceiveFolder(t)
+	defer cleanupSRFolder(f, m, wcfgCancel)
+
+	oldName := "commit-rename-metadata-only-old.txt"
+	newName := "commit-rename-metadata-only-new.txt"
+	content := []byte("metadata-only")
+	remote := remoteFileInfo(t, f, oldName, content, device1.Short())
+	must(t, m.Index(device1, f.ID, []protocol.FileInfo{remote}))
+
+	result, err := m.OnDemandCommit(f.ID, OnDemandCommitRequest{
+		Operation:       "renamed",
+		OldPath:         oldName,
+		NewPath:         newName,
+		BaseRevision:    remote.Version.String(),
+		ExpectedSize:    int64(len(content)),
+		ExpectedSizeSet: true,
+		MetadataOnly:    true,
+	})
+	if err != nil {
+		t.Fatalf("OnDemandCommit() error = %v", err)
+	}
+	if !result.Confirmed || result.Operation != "renamed" || result.State != "renamed" || result.OldPath != oldName || result.NewPath != newName {
+		t.Fatalf("OnDemandCommit() result = %#v", result)
+	}
+	oldInfo, oldOK := m.testCurrentFolderFile(f.ID, oldName)
+	newInfo, newOK := m.testCurrentFolderFile(f.ID, newName)
+	if oldOK && !oldInfo.IsDeleted() {
+		t.Fatalf("old local metadata still live = %#v", oldInfo)
+	}
+	if !newOK || newInfo.IsDeleted() || newInfo.MustRescan() {
+		t.Fatalf("new metadata = %#v ok=%v", newInfo, newOK)
+	}
+	if newInfo.FileSize() != int64(len(content)) || !sameBlockHashes(newInfo.Blocks, remote.Blocks) {
+		t.Fatalf("new metadata lost content identity = %#v remote=%#v", newInfo, remote)
+	}
+	if _, err := f.mtimefs.Lstat(newName); err == nil {
+		t.Fatalf("metadata-only rename created destination bytes")
+	}
+}
+
+func TestOnDemandCommitRenamedMetadataOnlyRejectsExistingTarget(t *testing.T) {
+	m, f, wcfgCancel := setupOnDemandSendReceiveFolder(t)
+	defer cleanupSRFolder(f, m, wcfgCancel)
+
+	oldName := "commit-rename-target-old.txt"
+	newName := "commit-rename-target-new.txt"
+	writeOnDemandMaterializedFile(t, f, oldName, []byte("old"))
+	writeOnDemandMaterializedFile(t, f, newName, []byte("new"))
+	must(t, f.scanSubdirs(nil))
+	oldInfo, ok := m.testCurrentFolderFile(f.ID, oldName)
+	if !ok || oldInfo.IsDeleted() {
+		t.Fatalf("old local metadata missing for %s", oldName)
+	}
+
+	result, err := m.OnDemandCommit(f.ID, OnDemandCommitRequest{
+		Operation:    "renamed",
+		OldPath:      oldName,
+		NewPath:      newName,
+		BaseRevision: oldInfo.Version.String(),
+		MetadataOnly: true,
+	})
+	if err != nil {
+		t.Fatalf("OnDemandCommit() error = %v", err)
+	}
+	if result.Confirmed || result.State != "targetExists" {
+		t.Fatalf("OnDemandCommit() result = %#v", result)
+	}
+}
+
 func TestOnDemandCommitMaterializedConfirmsLocalMetadata(t *testing.T) {
 	m, f, wcfgCancel := setupOnDemandSendReceiveFolder(t)
 	defer cleanupSRFolder(f, m, wcfgCancel)

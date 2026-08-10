@@ -212,6 +212,46 @@ func TestGlobalPathOrderSkipsDeletedAndInvalid(t *testing.T) {
 	}
 }
 
+func TestGlobalPathOrderIncludesMustRescanLiveEntries(t *testing.T) {
+	ldb := newLowlevelMemory(t)
+	defer ldb.Close()
+
+	folder := []byte("folder")
+	mustRescan := globalPathOrderFileInfo("a/hidden-missing.txt", protocol.FileInfoTypeFile, time.Unix(1, 0))
+	mustRescan.LocalFlags = protocol.FlagLocalMustRescan
+
+	txn, err := ldb.newReadWriteTransaction()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := txn.putGlobalPathOrder(nil, folder, mustRescan); err != nil {
+		t.Fatal(err)
+	}
+	if err := txn.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	txn.close()
+
+	ro, err := ldb.newReadOnlyTransaction()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ro.close()
+
+	var got []string
+	err = ro.withGlobalPathOrderChildren(folder, []byte("a"), func(file protocol.FileIntf) bool {
+		got = append(got, file.FileName())
+		return true
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"a/hidden-missing.txt"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("children = %#v, want %#v", got, want)
+	}
+}
+
 func TestGlobalPathOrderMaintainedByFileSetUpdate(t *testing.T) {
 	ldb := newLowlevelMemory(t)
 	defer ldb.Close()

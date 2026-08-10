@@ -106,7 +106,7 @@ func globalPathOrderKind(file protocol.FileIntf) pathorder.Kind {
 }
 
 func globalPathOrderVisible(file protocol.FileIntf) bool {
-	return !file.IsDeleted() && !file.IsInvalid()
+	return !file.IsDeleted() && (!file.IsInvalid() || file.MustRescan())
 }
 
 func globalPathOrderTruncated(file protocol.FileIntf) FileInfoTruncated {
