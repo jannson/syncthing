@@ -1170,6 +1170,12 @@ func (f *folder) updateLocalsFromScanning(fs []protocol.FileInfo) {
 	f.emitDiskChangeEvents(fs, events.LocalChangeDetected)
 }
 
+func (f *folder) updateLocalsFromOnDemandCommit(fs []protocol.FileInfo) {
+	f.updateLocals(fs)
+
+	f.emitDiskChangeEvents(fs, events.LocalChangeDetected)
+}
+
 func (f *folder) updateLocalsFromPulling(fs []protocol.FileInfo) {
 	f.updateLocals(fs)
 

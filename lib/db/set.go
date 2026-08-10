@@ -436,6 +436,26 @@ func (s *FileSet) RepairGlobalPathOrderIndex() error {
 	return nil
 }
 
+func (s *FileSet) GlobalPathOrderHealth() GlobalPathOrderHealth {
+	s.updateAndGCMutexLock() // Ensures consistent locking order
+	defer s.updateMutex.Unlock()
+	defer s.db.gcMut.RUnlock()
+
+	pathOrderCheck, rebuilt, err := s.db.checkRepairGlobalPathOrder([]byte(s.folder))
+	if err != nil {
+		return GlobalPathOrderHealth{
+			State:           "rebuild_failed",
+			Reason:          err.Error(),
+			RepairAttempted: true,
+			ErrorClass:      "check_or_rebuild_failed",
+		}
+	}
+	if !pathOrderCheck.OK() {
+		l.Infof("Repaired global path-order index for folder %v in database (rebuilt %d entries; missing=%d extra=%d mismatched=%d)", s.folder, rebuilt, len(pathOrderCheck.Missing), len(pathOrderCheck.Extra), len(pathOrderCheck.Mismatched))
+	}
+	return pathOrderCheck.Health(rebuilt)
+}
+
 func (s *FileSet) updateAndGCMutexLock() {
 	s.updateMutex.Lock()
 	s.db.gcMut.RLock()

@@ -22,8 +22,39 @@ type globalPathOrderCheckResult struct {
 	Mismatched    []string
 }
 
+type GlobalPathOrderHealth struct {
+	State           string
+	Reason          string
+	GlobalVisible   int
+	IndexVisible    int
+	Missing         int
+	Extra           int
+	Mismatched      int
+	RepairAttempted bool
+	Rebuilt         int
+	ErrorClass      string
+}
+
 func (r globalPathOrderCheckResult) OK() bool {
 	return len(r.Missing) == 0 && len(r.Extra) == 0 && len(r.Mismatched) == 0
+}
+
+func (r globalPathOrderCheckResult) Health(rebuilt int) GlobalPathOrderHealth {
+	health := GlobalPathOrderHealth{
+		State:         "healthy",
+		GlobalVisible: r.GlobalVisible,
+		IndexVisible:  r.IndexVisible,
+		Missing:       len(r.Missing),
+		Extra:         len(r.Extra),
+		Mismatched:    len(r.Mismatched),
+		Rebuilt:       rebuilt,
+	}
+	if !r.OK() {
+		health.State = "missing_or_stale"
+		health.RepairAttempted = true
+		health.Reason = fmt.Sprintf("pathorder index repaired from stale state: missing=%d extra=%d mismatched=%d", len(r.Missing), len(r.Extra), len(r.Mismatched))
+	}
+	return health
 }
 
 func (db *Lowlevel) checkRepairGlobalPathOrder(folder []byte) (globalPathOrderCheckResult, int, error) {
@@ -75,7 +106,7 @@ func globalPathOrderKind(file protocol.FileIntf) pathorder.Kind {
 }
 
 func globalPathOrderVisible(file protocol.FileIntf) bool {
-	return !file.IsDeleted() && !file.IsInvalid()
+	return !file.IsDeleted() && (!file.IsInvalid() || file.MustRescan())
 }
 
 func globalPathOrderTruncated(file protocol.FileIntf) FileInfoTruncated {

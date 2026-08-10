@@ -373,6 +373,135 @@ func BenchmarkGlobalPrefixDirectChildrenDeepTree(b *testing.B) {
 	b.ReportAllocs()
 }
 
+func BenchmarkGlobalPathOrderChildrenLargeTree(b *testing.B) {
+	ldb, benchS := getBenchLargePathOrderTreeFileSet(b)
+	defer ldb.Close()
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		count := 0
+		snap := snapshot(b, benchS)
+		snap.WithGlobalPathOrderChildren("root", func(fi protocol.FileIntf) bool {
+			count++
+			return true
+		})
+		snap.Release()
+		if count != benchLargePathOrderDirectChildren {
+			b.Errorf("wrong length %d != %d", count, benchLargePathOrderDirectChildren)
+		}
+	}
+
+	b.ReportAllocs()
+}
+
+func BenchmarkGlobalPrefixDirectChildrenLargeTree(b *testing.B) {
+	ldb, benchS := getBenchLargePathOrderTreeFileSet(b)
+	defer ldb.Close()
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		count := 0
+		snap := snapshot(b, benchS)
+		snap.WithPrefixedGlobalTruncated("root", func(fi protocol.FileIntf) bool {
+			if benchIsDirectChild(fi.FileName(), "root") {
+				count++
+			}
+			return true
+		})
+		snap.Release()
+		if count != benchLargePathOrderDirectChildren {
+			b.Errorf("wrong length %d != %d", count, benchLargePathOrderDirectChildren)
+		}
+	}
+
+	b.ReportAllocs()
+}
+
+func BenchmarkGlobalPathOrderChildrenHugeTree(b *testing.B) {
+	ldb, benchS := getBenchHugePathOrderTreeFileSet(b)
+	defer ldb.Close()
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		count := 0
+		snap := snapshot(b, benchS)
+		snap.WithGlobalPathOrderChildren("root", func(fi protocol.FileIntf) bool {
+			count++
+			return true
+		})
+		snap.Release()
+		if count != benchHugePathOrderDirectChildren {
+			b.Errorf("wrong length %d != %d", count, benchHugePathOrderDirectChildren)
+		}
+	}
+
+	b.ReportAllocs()
+}
+
+func BenchmarkGlobalPrefixDirectChildrenHugeTree(b *testing.B) {
+	ldb, benchS := getBenchHugePathOrderTreeFileSet(b)
+	defer ldb.Close()
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		count := 0
+		snap := snapshot(b, benchS)
+		snap.WithPrefixedGlobalTruncated("root", func(fi protocol.FileIntf) bool {
+			if benchIsDirectChild(fi.FileName(), "root") {
+				count++
+			}
+			return true
+		})
+		snap.Release()
+		if count != benchHugePathOrderDirectChildren {
+			b.Errorf("wrong length %d != %d", count, benchHugePathOrderDirectChildren)
+		}
+	}
+
+	b.ReportAllocs()
+}
+
+func BenchmarkGlobalPrefixSubtreeLargeTree(b *testing.B) {
+	ldb, benchS := getBenchLargePathOrderTreeFileSet(b)
+	defer ldb.Close()
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		count := 0
+		snap := snapshot(b, benchS)
+		snap.WithPrefixedGlobalTruncated("root", func(fi protocol.FileIntf) bool {
+			if fi.FileName() != "root" {
+				count++
+			}
+			return true
+		})
+		snap.Release()
+		if count != benchLargePathOrderSubtreeEntries {
+			b.Errorf("wrong length %d != %d", count, benchLargePathOrderSubtreeEntries)
+		}
+	}
+
+	b.ReportAllocs()
+}
+
+func BenchmarkGlobalPathStatLargeTree(b *testing.B) {
+	ldb, benchS := getBenchLargePathOrderTreeFileSet(b)
+	defer ldb.Close()
+	target := fmt.Sprintf("root/dir-%05d/deep-%05d.txt", benchLargePathOrderDirectDirs-1, benchLargePathOrderFilesPerDir-1)
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		snap := snapshot(b, benchS)
+		_, ok := snap.GetGlobal(target)
+		snap.Release()
+		if !ok {
+			b.Fatalf("missing %s", target)
+		}
+	}
+
+	b.ReportAllocs()
+}
+
 func BenchmarkNeedCount(b *testing.B) {
 	ldb, benchS := getBenchFileSet(b)
 	defer ldb.Close()
@@ -396,6 +525,22 @@ const (
 	benchPathOrderDirectChildren = benchPathOrderDirectFiles + benchPathOrderDirectDirs
 )
 
+const (
+	benchLargePathOrderDirectFiles    = 1000
+	benchLargePathOrderDirectDirs     = 1000
+	benchLargePathOrderFilesPerDir    = 100
+	benchLargePathOrderDirectChildren = benchLargePathOrderDirectFiles + benchLargePathOrderDirectDirs
+	benchLargePathOrderSubtreeEntries = benchLargePathOrderDirectFiles + benchLargePathOrderDirectDirs + benchLargePathOrderDirectDirs*benchLargePathOrderFilesPerDir
+)
+
+const (
+	benchHugePathOrderDirectFiles    = 5000
+	benchHugePathOrderDirectDirs     = 5000
+	benchHugePathOrderFilesPerDir    = 100
+	benchHugePathOrderDirectChildren = benchHugePathOrderDirectFiles + benchHugePathOrderDirectDirs
+	benchHugePathOrderSubtreeEntries = benchHugePathOrderDirectFiles + benchHugePathOrderDirectDirs + benchHugePathOrderDirectDirs*benchHugePathOrderFilesPerDir
+)
+
 func getBenchPathOrderTreeFileSet(b testing.TB) (*db.Lowlevel, *db.FileSet) {
 	ldb := newLowlevelMemory(b)
 	benchS := newFileSet(b, "pathorder-tree", fs.NewFilesystem(fs.FilesystemTypeBasic, "."), ldb)
@@ -403,29 +548,55 @@ func getBenchPathOrderTreeFileSet(b testing.TB) (*db.Lowlevel, *db.FileSet) {
 	return ldb, benchS
 }
 
+func getBenchLargePathOrderTreeFileSet(b testing.TB) (*db.Lowlevel, *db.FileSet) {
+	ldb := newLowlevelMemory(b)
+	benchS := newFileSet(b, "pathorder-large-tree", fs.NewFilesystem(fs.FilesystemTypeBasic, "."), ldb)
+	replace(benchS, protocol.LocalDeviceID, benchLargePathOrderTreeFiles())
+	return ldb, benchS
+}
+
+func getBenchHugePathOrderTreeFileSet(b testing.TB) (*db.Lowlevel, *db.FileSet) {
+	ldb := newLowlevelMemory(b)
+	benchS := newFileSet(b, "pathorder-huge-tree", fs.NewFilesystem(fs.FilesystemTypeBasic, "."), ldb)
+	replace(benchS, protocol.LocalDeviceID, benchHugePathOrderTreeFiles())
+	return ldb, benchS
+}
+
 func benchPathOrderTreeFiles() fileList {
-	files := make(fileList, 0, 1+benchPathOrderDirectFiles+benchPathOrderDirectDirs*(benchPathOrderFilesPerDir+1))
+	return benchPathOrderTreeFilesFor(benchPathOrderDirectFiles, benchPathOrderDirectDirs, benchPathOrderFilesPerDir, 1000, 2000)
+}
+
+func benchLargePathOrderTreeFiles() fileList {
+	return benchPathOrderTreeFilesFor(benchLargePathOrderDirectFiles, benchLargePathOrderDirectDirs, benchLargePathOrderFilesPerDir, 10000, 20000)
+}
+
+func benchHugePathOrderTreeFiles() fileList {
+	return benchPathOrderTreeFilesFor(benchHugePathOrderDirectFiles, benchHugePathOrderDirectDirs, benchHugePathOrderFilesPerDir, 100000, 200000)
+}
+
+func benchPathOrderTreeFilesFor(directFiles, directDirs, filesPerDir, dirVersionBase, fileVersionBase int) fileList {
+	files := make(fileList, 0, 1+directFiles+directDirs*(filesPerDir+1))
 	files = append(files, protocol.FileInfo{
 		Name:    "root",
 		Type:    protocol.FileInfoTypeDirectory,
 		Version: protocol.Vector{Counters: []protocol.Counter{{ID: myID, Value: 1}}},
 	})
-	for i := 0; i < benchPathOrderDirectFiles; i++ {
+	for i := 0; i < directFiles; i++ {
 		files = append(files, protocol.FileInfo{
 			Name:    fmt.Sprintf("root/file-%05d.txt", i),
 			Version: protocol.Vector{Counters: []protocol.Counter{{ID: myID, Value: uint64(i + 2)}}},
 		})
 	}
-	for dir := 0; dir < benchPathOrderDirectDirs; dir++ {
+	for dir := 0; dir < directDirs; dir++ {
 		files = append(files, protocol.FileInfo{
 			Name:    fmt.Sprintf("root/dir-%05d", dir),
 			Type:    protocol.FileInfoTypeDirectory,
-			Version: protocol.Vector{Counters: []protocol.Counter{{ID: myID, Value: uint64(dir + 1000)}}},
+			Version: protocol.Vector{Counters: []protocol.Counter{{ID: myID, Value: uint64(dir + dirVersionBase)}}},
 		})
-		for file := 0; file < benchPathOrderFilesPerDir; file++ {
+		for file := 0; file < filesPerDir; file++ {
 			files = append(files, protocol.FileInfo{
 				Name:    fmt.Sprintf("root/dir-%05d/deep-%05d.txt", dir, file),
-				Version: protocol.Vector{Counters: []protocol.Counter{{ID: myID, Value: uint64(dir*benchPathOrderFilesPerDir + file + 2000)}}},
+				Version: protocol.Vector{Counters: []protocol.Counter{{ID: myID, Value: uint64(dir*filesPerDir + file + fileVersionBase)}}},
 			})
 		}
 	}

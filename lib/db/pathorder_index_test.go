@@ -212,6 +212,46 @@ func TestGlobalPathOrderSkipsDeletedAndInvalid(t *testing.T) {
 	}
 }
 
+func TestGlobalPathOrderIncludesMustRescanLiveEntries(t *testing.T) {
+	ldb := newLowlevelMemory(t)
+	defer ldb.Close()
+
+	folder := []byte("folder")
+	mustRescan := globalPathOrderFileInfo("a/hidden-missing.txt", protocol.FileInfoTypeFile, time.Unix(1, 0))
+	mustRescan.LocalFlags = protocol.FlagLocalMustRescan
+
+	txn, err := ldb.newReadWriteTransaction()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := txn.putGlobalPathOrder(nil, folder, mustRescan); err != nil {
+		t.Fatal(err)
+	}
+	if err := txn.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	txn.close()
+
+	ro, err := ldb.newReadOnlyTransaction()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ro.close()
+
+	var got []string
+	err = ro.withGlobalPathOrderChildren(folder, []byte("a"), func(file protocol.FileIntf) bool {
+		got = append(got, file.FileName())
+		return true
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"a/hidden-missing.txt"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("children = %#v, want %#v", got, want)
+	}
+}
+
 func TestGlobalPathOrderMaintainedByFileSetUpdate(t *testing.T) {
 	ldb := newLowlevelMemory(t)
 	defer ldb.Close()
@@ -458,6 +498,39 @@ func TestGlobalPathOrderRepairedByFileSet(t *testing.T) {
 	want := []string{"a/file.txt", "a/dir"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("children after fileset repair = %#v, want %#v", got, want)
+	}
+}
+
+func TestGlobalPathOrderHealthReportsRepair(t *testing.T) {
+	ldb := newLowlevelMemory(t)
+	defer ldb.Close()
+
+	files := globalPathOrderTestFiles()
+	set := newFileSet(t, "folder", fs.NewFilesystem(fs.FilesystemTypeBasic, "."), ldb)
+	set.Update(protocol.LocalDeviceID, files)
+
+	txn, err := ldb.newReadWriteTransaction()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var keyBuf []byte
+	keyBuf, err = txn.deleteGlobalPathOrderByFile(keyBuf, []byte(set.folder), files[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := txn.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	txn.close()
+
+	health := set.GlobalPathOrderHealth()
+	if health.State != "missing_or_stale" || !health.RepairAttempted || health.Missing != 1 || health.Rebuilt == 0 {
+		t.Fatalf("health = %#v", health)
+	}
+
+	healthy := set.GlobalPathOrderHealth()
+	if healthy.State != "healthy" || healthy.RepairAttempted {
+		t.Fatalf("healthy after repair = %#v", healthy)
 	}
 }
 

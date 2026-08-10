@@ -87,6 +87,15 @@ type Model interface {
 	BringToFront(folder, file string)
 	OnDemandPin(folder, file string) string
 	OnDemandPinStatus(folder, file string) string
+	OnDemandCommitCreated(folder, file string) (OnDemandCommitResult, error)
+	OnDemandCommitWritten(folder, file string) (OnDemandCommitResult, error)
+	OnDemandCommitMkdir(folder, dir string) (OnDemandCommitResult, error)
+	OnDemandCommitRenamed(folder, oldFile, newFile string) (OnDemandCommitResult, error)
+	OnDemandCommitMoved(folder, oldFile, newFile string) (OnDemandCommitResult, error)
+	OnDemandCommitDeleted(folder, file string) (OnDemandCommitResult, error)
+	OnDemandCommitEvicted(folder, file string) (OnDemandCommitResult, error)
+	OnDemandCommitMaterialized(folder, file string) (OnDemandCommitResult, error)
+	GlobalPathOrderHealth(folder string) PathOrderHealth
 	OnDemandEvictLocal(folder, file string) (string, error)
 	OnDemandNotifyDeleted(folder, file string) (string, error)
 	OnDemandMarkMaterialized(folder, file string) (string, error)
@@ -2816,6 +2825,41 @@ func (m *model) GlobalDirectoryChildrenPathOrder(folder, dir string, dirsOnly bo
 		out = append(out, &entry)
 	}
 	return out, nil
+}
+
+type PathOrderHealth struct {
+	State           string
+	Reason          string
+	GlobalVisible   int
+	IndexVisible    int
+	Missing         int
+	Extra           int
+	Mismatched      int
+	RepairAttempted bool
+	Rebuilt         int
+	ErrorClass      string
+}
+
+func (m *model) GlobalPathOrderHealth(folder string) PathOrderHealth {
+	m.fmut.RLock()
+	files, ok := m.folderFiles[folder]
+	m.fmut.RUnlock()
+	if !ok {
+		return PathOrderHealth{State: "unavailable", Reason: ErrFolderMissing.Error(), ErrorClass: "folder_missing"}
+	}
+	health := files.GlobalPathOrderHealth()
+	return PathOrderHealth{
+		State:           health.State,
+		Reason:          health.Reason,
+		GlobalVisible:   health.GlobalVisible,
+		IndexVisible:    health.IndexVisible,
+		Missing:         health.Missing,
+		Extra:           health.Extra,
+		Mismatched:      health.Mismatched,
+		RepairAttempted: health.RepairAttempted,
+		Rebuilt:         health.Rebuilt,
+		ErrorClass:      health.ErrorClass,
+	}
 }
 
 func (m *model) GlobalDirectoryChildrenMetadataPathOrder(folder, dir string, dirsOnly bool) ([]DirectoryChildMetadata, error) {
