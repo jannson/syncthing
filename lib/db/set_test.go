@@ -1437,6 +1437,32 @@ func TestNeedWithNewerInvalid(t *testing.T) {
 	checkNeed(t, s, protocol.LocalDeviceID, []protocol.FileInfo{file})
 }
 
+func TestNeedWithSameVersionLocalMustRescan(t *testing.T) {
+	ldb := newLowlevelMemory(t)
+	defer ldb.Close()
+
+	s := newFileSet(t, "default", fs.NewFilesystem(fs.FilesystemTypeBasic, "."), ldb)
+
+	file := protocol.FileInfo{
+		Name:    "evicted.txt",
+		Size:    123,
+		Version: protocol.Vector{}.Update(remoteDevice0.Short()),
+	}
+	s.Update(remoteDevice0, fileList{file})
+
+	local := file
+	local.SetMustRescan()
+	s.Update(protocol.LocalDeviceID, fileList{local})
+
+	need := needList(t, s, protocol.LocalDeviceID)
+	if len(need) != 1 {
+		t.Fatal("Locally evicted file with same version should be needed")
+	}
+	if !need[0].IsEquivalent(file, 0) {
+		t.Fatalf("Got needed file %v, expected %v", need[0], file)
+	}
+}
+
 func TestNeedAfterDeviceRemove(t *testing.T) {
 	ldb := newLowlevelMemory(t)
 	defer ldb.Close()

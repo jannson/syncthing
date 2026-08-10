@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"path/filepath"
 	"strings"
 	"sync"
 
@@ -95,7 +96,7 @@ func (r *onDemandPinRegistry) Status(folder, name string) onDemandPinStatus {
 		return onDemandPinStatusUnknown
 	}
 
-	name = path.Clean(name)
+	name = cleanOnDemandRegistryName(name)
 
 	r.mut.RLock()
 	defer r.mut.RUnlock()
@@ -119,7 +120,7 @@ func (r *onDemandPinRegistry) setStatus(folder, name string, status onDemandPinS
 		return
 	}
 
-	name = path.Clean(name)
+	name = cleanOnDemandRegistryName(name)
 
 	r.mut.Lock()
 	defer r.mut.Unlock()
@@ -134,6 +135,10 @@ func (r *onDemandPinRegistry) setStatus(folder, name string, status onDemandPinS
 
 func (r *onDemandPinRegistry) folderPolicy(folder string) onDemandPullPolicy {
 	return onDemandFolderPinPolicy{registry: r, folder: folder}
+}
+
+func cleanOnDemandRegistryName(name string) string {
+	return path.Clean(filepath.ToSlash(strings.TrimSpace(name)))
 }
 
 type onDemandFolderPinPolicy struct {
@@ -163,7 +168,7 @@ func (r *onDemandDeleteIntentRegistry) Add(folder, name string) {
 	if r == nil || folder == "" || name == "" {
 		return
 	}
-	name = path.Clean(name)
+	name = cleanOnDemandRegistryName(name)
 
 	r.mut.Lock()
 	defer r.mut.Unlock()
@@ -180,7 +185,7 @@ func (r *onDemandDeleteIntentRegistry) Consume(folder, name string) bool {
 	if r == nil || folder == "" || name == "" {
 		return false
 	}
-	name = path.Clean(name)
+	name = cleanOnDemandRegistryName(name)
 
 	r.mut.Lock()
 	defer r.mut.Unlock()

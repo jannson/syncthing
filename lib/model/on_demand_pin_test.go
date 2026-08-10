@@ -52,6 +52,20 @@ func TestOnDemandPinRegistryStatusAndPullPolicy(t *testing.T) {
 	}
 }
 
+func TestOnDemandPinRegistryNormalizesWindowsSeparators(t *testing.T) {
+	registry := newOnDemandPinRegistry()
+	policy := registry.folderPolicy("default")
+
+	registry.Pin("default", "dir/file.txt")
+	if !policy.ShouldPull(`dir\file.txt`) {
+		t.Fatal("pinned slash path should match Windows separator need path")
+	}
+
+	if status := registry.Status("default", `dir\file.txt`); status != onDemandPinStatusPinned {
+		t.Fatalf("Status() = %v, want %v", status, onDemandPinStatusPinned)
+	}
+}
+
 func TestOnDemandPinRegistryNilSafe(t *testing.T) {
 	var registry *onDemandPinRegistry
 	registry.Pin("default", "remote-only.txt")
