@@ -522,6 +522,60 @@ func TestOnDemandCommitRenamedMetadataOnlyKeepsDestinationContentMetadata(t *tes
 	}
 }
 
+func TestOnDemandCommitRenamedMetadataOnlyDirectoryRenamesSubtree(t *testing.T) {
+	m, f, wcfgCancel := setupOnDemandSendReceiveFolder(t)
+	defer cleanupSRFolder(f, m, wcfgCancel)
+
+	oldName := "commit-rename-metadata-only-dir"
+	newName := "commit-rename-metadata-only-dir-new"
+	childName := oldName + "/child.txt"
+	content := []byte("metadata-only child")
+	remoteDir := protocol.FileInfo{
+		Name:    oldName,
+		Type:    protocol.FileInfoTypeDirectory,
+		Version: protocol.Vector{}.Update(device1.Short()),
+	}
+	remoteChild := remoteFileInfo(t, f, childName, content, device1.Short())
+	must(t, m.Index(device1, f.ID, []protocol.FileInfo{remoteDir, remoteChild}))
+
+	result, err := m.OnDemandCommit(f.ID, OnDemandCommitRequest{
+		Operation:    "renamed",
+		OldPath:      oldName,
+		NewPath:      newName,
+		BaseRevision: remoteDir.Version.String(),
+		MetadataOnly: true,
+		IsDir:        true,
+	})
+	if err != nil {
+		t.Fatalf("OnDemandCommit() error = %v", err)
+	}
+	if !result.Confirmed || result.Operation != "renamed" || result.State != "renamed" || result.OldPath != oldName || result.NewPath != newName {
+		t.Fatalf("OnDemandCommit() result = %#v", result)
+	}
+	oldDir, oldDirOK := m.testCurrentFolderFile(f.ID, oldName)
+	oldChild, oldChildOK := m.testCurrentFolderFile(f.ID, childName)
+	newDir, newDirOK := m.testCurrentFolderFile(f.ID, newName)
+	newChild, newChildOK := m.testCurrentFolderFile(f.ID, newName+"/child.txt")
+	if oldDirOK && !oldDir.IsDeleted() {
+		t.Fatalf("old directory still live = %#v", oldDir)
+	}
+	if oldChildOK && !oldChild.IsDeleted() {
+		t.Fatalf("old child still live = %#v", oldChild)
+	}
+	if !newDirOK || newDir.IsDeleted() || !newDir.IsDirectory() {
+		t.Fatalf("new directory metadata = %#v ok=%v", newDir, newDirOK)
+	}
+	if !newChildOK || newChild.IsDeleted() || newChild.MustRescan() {
+		t.Fatalf("new child metadata = %#v ok=%v", newChild, newChildOK)
+	}
+	if newChild.FileSize() != int64(len(content)) || !sameBlockHashes(newChild.Blocks, remoteChild.Blocks) {
+		t.Fatalf("new child lost content identity = %#v remote=%#v", newChild, remoteChild)
+	}
+	if _, err := f.mtimefs.Lstat(newName + "/child.txt"); err == nil {
+		t.Fatalf("metadata-only directory rename created child bytes")
+	}
+}
+
 func TestOnDemandCommitRenamedMetadataOnlyRejectsExistingTarget(t *testing.T) {
 	m, f, wcfgCancel := setupOnDemandSendReceiveFolder(t)
 	defer cleanupSRFolder(f, m, wcfgCancel)
