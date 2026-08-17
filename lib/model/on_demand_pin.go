@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"path/filepath"
 	"strings"
 	"sync"
 
@@ -52,6 +53,7 @@ type OnDemandCommitRequest struct {
 	ExpectedModTimeNS  int64
 	ExpectedModTimeSet bool
 	MetadataOnly       bool
+	IsDir              bool
 }
 
 func (s onDemandPinStatus) String() string {
@@ -95,7 +97,7 @@ func (r *onDemandPinRegistry) Status(folder, name string) onDemandPinStatus {
 		return onDemandPinStatusUnknown
 	}
 
-	name = path.Clean(name)
+	name = cleanOnDemandRegistryName(name)
 
 	r.mut.RLock()
 	defer r.mut.RUnlock()
@@ -119,7 +121,7 @@ func (r *onDemandPinRegistry) setStatus(folder, name string, status onDemandPinS
 		return
 	}
 
-	name = path.Clean(name)
+	name = cleanOnDemandRegistryName(name)
 
 	r.mut.Lock()
 	defer r.mut.Unlock()
@@ -134,6 +136,10 @@ func (r *onDemandPinRegistry) setStatus(folder, name string, status onDemandPinS
 
 func (r *onDemandPinRegistry) folderPolicy(folder string) onDemandPullPolicy {
 	return onDemandFolderPinPolicy{registry: r, folder: folder}
+}
+
+func cleanOnDemandRegistryName(name string) string {
+	return path.Clean(filepath.ToSlash(strings.TrimSpace(name)))
 }
 
 type onDemandFolderPinPolicy struct {
@@ -163,7 +169,7 @@ func (r *onDemandDeleteIntentRegistry) Add(folder, name string) {
 	if r == nil || folder == "" || name == "" {
 		return
 	}
-	name = path.Clean(name)
+	name = cleanOnDemandRegistryName(name)
 
 	r.mut.Lock()
 	defer r.mut.Unlock()
@@ -180,7 +186,7 @@ func (r *onDemandDeleteIntentRegistry) Consume(folder, name string) bool {
 	if r == nil || folder == "" || name == "" {
 		return false
 	}
-	name = path.Clean(name)
+	name = cleanOnDemandRegistryName(name)
 
 	r.mut.Lock()
 	defer r.mut.Unlock()
@@ -321,7 +327,17 @@ func (m *model) onDemandCommitDeleted(folder string, req OnDemandCommitRequest) 
 		return OnDemandCommitResult{Operation: "deleted", Path: name, State: "metadataError", Reason: err.Error()}, err
 	}
 	if !ok {
-		return OnDemandCommitResult{Operation: "deleted", Path: name, State: "metadataMissing", Reason: "local metadata did not contain delete target"}, nil
+		current, ok, err = m.CurrentGlobalFile(folder, name)
+		if err != nil {
+			return OnDemandCommitResult{Operation: "deleted", Path: name, State: "metadataError", Reason: err.Error()}, err
+		}
+		if !ok {
+			return OnDemandCommitResult{Operation: "deleted", Path: name, State: "metadataMissing", Reason: "metadata did not contain delete target"}, nil
+		}
+		base := strings.TrimSpace(req.BaseRevision)
+		if base != "" && strings.TrimSpace(current.Version.String()) != base {
+			return OnDemandCommitResult{Operation: "deleted", Path: name, State: "baseMismatch", Reason: "base revision does not match current metadata"}, nil
+		}
 	}
 	deleted := current
 	deleted.SetDeleted(sr.shortID)
@@ -493,8 +509,8 @@ func (m *model) onDemandCommitRenamedMetadataOnly(folder string, sr *sendReceive
 	if !oldOK || oldInfo.IsDeleted() {
 		return OnDemandCommitResult{Operation: operation, OldPath: oldName, NewPath: newName, State: "metadataMissing", Reason: "source metadata did not contain live path"}, nil
 	}
-	if oldInfo.IsDirectory() {
-		return OnDemandCommitResult{Operation: operation, OldPath: oldName, NewPath: newName, State: "unsupported", Reason: "metadata-only directory rename is not supported"}, nil
+	if oldInfo.IsDirectory() || req.IsDir {
+		return m.onDemandCommitRenamedMetadataOnlyDir(folder, sr, oldName, newName, req, operation)
 	}
 	newInfo := oldInfo
 	newInfo.Name = newName
@@ -510,6 +526,86 @@ func (m *model) onDemandCommitRenamedMetadataOnly(folder string, sr *sendReceive
 	deletedOld.LocalFlags = sr.localFlags
 	sr.updateLocalsFromOnDemandCommit([]protocol.FileInfo{newInfo, deletedOld})
 	return m.onDemandConfirmRenamedLocalMetadata(folder, oldName, newName, req, operation)
+}
+
+func (m *model) onDemandCommitRenamedMetadataOnlyDir(folder string, sr *sendReceiveFolder, oldName, newName string, req OnDemandCommitRequest, operation string) (OnDemandCommitResult, error) {
+	sources, err := m.onDemandMetadataOnlyDirSources(folder, oldName, newName)
+	if err != nil {
+		return OnDemandCommitResult{Operation: operation, OldPath: oldName, NewPath: newName, State: "metadataError", Reason: err.Error()}, err
+	}
+	if len(sources) == 0 || !sources[0].IsDirectory() {
+		return OnDemandCommitResult{Operation: operation, OldPath: oldName, NewPath: newName, State: "metadataMissing", Reason: "source metadata did not contain live directory path"}, nil
+	}
+	updates := make([]protocol.FileInfo, 0, len(sources)*2)
+	for _, source := range sources {
+		newInfo := source
+		newInfo.Name = onDemandRenameDirTargetPath(oldName, newName, source.Name)
+		newInfo.Version = source.Version.Update(sr.shortID)
+		newInfo.ModifiedBy = sr.shortID
+		newInfo.LocalFlags = sr.localFlags
+		newInfo.NoPermissions = sr.IgnorePerms
+		deletedOld := source
+		deletedOld.SetDeleted(sr.shortID)
+		deletedOld.LocalFlags = sr.localFlags
+		updates = append(updates, newInfo, deletedOld)
+	}
+	sr.updateLocalsFromOnDemandCommit(updates)
+	return m.onDemandConfirmRenamedLocalMetadata(folder, oldName, newName, req, operation)
+}
+
+func (m *model) onDemandMetadataOnlyDirSources(folder, oldName, newName string) ([]protocol.FileInfo, error) {
+	snap, err := m.DBSnapshot(folder)
+	if err != nil {
+		return nil, err
+	}
+	defer snap.Release()
+
+	var sources []protocol.FileInfo
+	targetExists := false
+	snap.WithGlobal(func(fi protocol.FileIntf) bool {
+		global := fi.(protocol.FileInfo)
+		if global.IsDeleted() || global.IsInvalid() {
+			return true
+		}
+		if onDemandPathInDir(global.Name, newName) {
+			targetExists = true
+			return false
+		}
+		if !onDemandPathInDir(global.Name, oldName) {
+			return true
+		}
+		source := global
+		if local, ok := snap.Get(protocol.LocalDeviceID, global.Name); ok && !local.IsDeleted() && !local.IsInvalid() {
+			source = local
+		}
+		sources = append(sources, source)
+		return true
+	})
+	if targetExists {
+		return nil, fmt.Errorf("metadata-only directory rename target %q already exists", newName)
+	}
+	return sources, nil
+}
+
+func onDemandPathInDir(name, dir string) bool {
+	name = strings.ReplaceAll(name, "\\", "/")
+	dir = strings.ReplaceAll(dir, "\\", "/")
+	name = path.Clean(name)
+	dir = path.Clean(dir)
+	return name == dir || strings.HasPrefix(name, dir+"/")
+}
+
+func onDemandRenameDirTargetPath(oldName, newName, source string) string {
+	oldName = strings.ReplaceAll(oldName, "\\", "/")
+	newName = strings.ReplaceAll(newName, "\\", "/")
+	source = strings.ReplaceAll(source, "\\", "/")
+	oldName = path.Clean(oldName)
+	newName = path.Clean(newName)
+	source = path.Clean(source)
+	if source == oldName {
+		return newName
+	}
+	return newName + strings.TrimPrefix(source, oldName)
 }
 
 func (m *model) onDemandMetadataOnlySource(folder, name string) (protocol.FileInfo, bool, error) {

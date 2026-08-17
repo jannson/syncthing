@@ -52,6 +52,20 @@ func TestOnDemandPinRegistryStatusAndPullPolicy(t *testing.T) {
 	}
 }
 
+func TestOnDemandPinRegistryNormalizesWindowsSeparators(t *testing.T) {
+	registry := newOnDemandPinRegistry()
+	policy := registry.folderPolicy("default")
+
+	registry.Pin("default", "dir/file.txt")
+	if !policy.ShouldPull(`dir\file.txt`) {
+		t.Fatal("pinned slash path should match Windows separator need path")
+	}
+
+	if status := registry.Status("default", `dir\file.txt`); status != onDemandPinStatusPinned {
+		t.Fatalf("Status() = %v, want %v", status, onDemandPinStatusPinned)
+	}
+}
+
 func TestOnDemandPinRegistryNilSafe(t *testing.T) {
 	var registry *onDemandPinRegistry
 	registry.Pin("default", "remote-only.txt")
@@ -508,6 +522,60 @@ func TestOnDemandCommitRenamedMetadataOnlyKeepsDestinationContentMetadata(t *tes
 	}
 }
 
+func TestOnDemandCommitRenamedMetadataOnlyDirectoryRenamesSubtree(t *testing.T) {
+	m, f, wcfgCancel := setupOnDemandSendReceiveFolder(t)
+	defer cleanupSRFolder(f, m, wcfgCancel)
+
+	oldName := "commit-rename-metadata-only-dir"
+	newName := "commit-rename-metadata-only-dir-new"
+	childName := oldName + "/child.txt"
+	content := []byte("metadata-only child")
+	remoteDir := protocol.FileInfo{
+		Name:    oldName,
+		Type:    protocol.FileInfoTypeDirectory,
+		Version: protocol.Vector{}.Update(device1.Short()),
+	}
+	remoteChild := remoteFileInfo(t, f, childName, content, device1.Short())
+	must(t, m.Index(device1, f.ID, []protocol.FileInfo{remoteDir, remoteChild}))
+
+	result, err := m.OnDemandCommit(f.ID, OnDemandCommitRequest{
+		Operation:    "renamed",
+		OldPath:      oldName,
+		NewPath:      newName,
+		BaseRevision: remoteDir.Version.String(),
+		MetadataOnly: true,
+		IsDir:        true,
+	})
+	if err != nil {
+		t.Fatalf("OnDemandCommit() error = %v", err)
+	}
+	if !result.Confirmed || result.Operation != "renamed" || result.State != "renamed" || result.OldPath != oldName || result.NewPath != newName {
+		t.Fatalf("OnDemandCommit() result = %#v", result)
+	}
+	oldDir, oldDirOK := m.testCurrentFolderFile(f.ID, oldName)
+	oldChild, oldChildOK := m.testCurrentFolderFile(f.ID, childName)
+	newDir, newDirOK := m.testCurrentFolderFile(f.ID, newName)
+	newChild, newChildOK := m.testCurrentFolderFile(f.ID, newName+"/child.txt")
+	if oldDirOK && !oldDir.IsDeleted() {
+		t.Fatalf("old directory still live = %#v", oldDir)
+	}
+	if oldChildOK && !oldChild.IsDeleted() {
+		t.Fatalf("old child still live = %#v", oldChild)
+	}
+	if !newDirOK || newDir.IsDeleted() || !newDir.IsDirectory() {
+		t.Fatalf("new directory metadata = %#v ok=%v", newDir, newDirOK)
+	}
+	if !newChildOK || newChild.IsDeleted() || newChild.MustRescan() {
+		t.Fatalf("new child metadata = %#v ok=%v", newChild, newChildOK)
+	}
+	if newChild.FileSize() != int64(len(content)) || !sameBlockHashes(newChild.Blocks, remoteChild.Blocks) {
+		t.Fatalf("new child lost content identity = %#v remote=%#v", newChild, remoteChild)
+	}
+	if _, err := f.mtimefs.Lstat(newName + "/child.txt"); err == nil {
+		t.Fatalf("metadata-only directory rename created child bytes")
+	}
+}
+
 func TestOnDemandCommitRenamedMetadataOnlyRejectsExistingTarget(t *testing.T) {
 	m, f, wcfgCancel := setupOnDemandSendReceiveFolder(t)
 	defer cleanupSRFolder(f, m, wcfgCancel)
@@ -661,6 +729,39 @@ func TestOnDemandCommitDeletedDoesNotUseFolderScanner(t *testing.T) {
 	}
 	if !result.Confirmed || result.Operation != "deleted" {
 		t.Fatalf("OnDemandCommitDeleted() result = %#v", result)
+	}
+}
+
+func TestOnDemandCommitDeletedAcceptsGlobalOnlyMetadataWithBaseRevision(t *testing.T) {
+	m, f, wcfgCancel := setupOnDemandSendReceiveFolder(t)
+	defer cleanupSRFolder(f, m, wcfgCancel)
+
+	name := "docs/report.sync-conflict-20260726-101112-device.txt"
+	file := protocol.FileInfo{
+		Name:    name,
+		Size:    int64(blocks[1].Size),
+		Blocks:  []protocol.BlockInfo{blocks[1]},
+		Version: protocol.Vector{}.Update(device1.Short()),
+	}
+	must(t, m.Index(device1, f.ID, []protocol.FileInfo{file}))
+
+	if local, ok, err := m.CurrentFolderFile(f.ID, name); err != nil || ok {
+		t.Fatalf("local metadata = %#v ok=%v err=%v, want missing", local, ok, err)
+	}
+	result, err := m.OnDemandCommit(f.ID, OnDemandCommitRequest{
+		Operation:    "deleted",
+		Path:         name,
+		BaseRevision: file.Version.String(),
+	})
+	if err != nil {
+		t.Fatalf("OnDemandCommit() error = %v", err)
+	}
+	if !result.Confirmed || result.Operation != "deleted" || result.State != "deleted" || result.LocalRevision == "" || result.LocalSequence == 0 {
+		t.Fatalf("OnDemandCommit() result = %#v", result)
+	}
+	deleted, ok, err := m.CurrentFolderFile(f.ID, name)
+	if err != nil || !ok || !deleted.IsDeleted() {
+		t.Fatalf("deleted local metadata = %#v ok=%v err=%v", deleted, ok, err)
 	}
 }
 

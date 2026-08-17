@@ -475,7 +475,7 @@ func (t *readOnlyTransaction) withNeedIteratingGlobal(folder, device []byte, tru
 		}
 		haveFV, have := vl.Get(device)
 
-		if !Need(globalFV, have, haveFV.Version) {
+		if !Need(globalFV, have, haveFV.Version, fileVersionHasInvalidDevice(haveFV, device)) {
 			continue
 		}
 
@@ -649,9 +649,9 @@ func (t readWriteTransaction) updateGlobal(gk, keyBuf, folder, device []byte, fi
 
 	needBefore := false
 	if haveOldGlobal {
-		needBefore = Need(oldGlobalFV, haveRemoved, removedFV.Version)
+		needBefore = Need(oldGlobalFV, haveRemoved, removedFV.Version, fileVersionHasInvalidDevice(removedFV, device))
 	}
-	needNow := Need(globalFV, true, file.Version)
+	needNow := Need(globalFV, true, file.Version, file.IsInvalid())
 	if needBefore {
 		if keyBuf, oldGlobal, err = t.getGlobalFromFileVersion(keyBuf, folder, name, true, oldGlobalFV); err != nil {
 			return nil, false, err
@@ -719,9 +719,9 @@ func (t readWriteTransaction) updateGlobal(gk, keyBuf, folder, device []byte, fi
 		localFV, haveLocal := fl.Get(protocol.LocalDeviceID[:])
 		needBefore := false
 		if haveOldGlobal {
-			needBefore = Need(oldGlobalFV, haveLocal, localFV.Version)
+			needBefore = Need(oldGlobalFV, haveLocal, localFV.Version, fileVersionHasInvalidDevice(localFV, protocol.LocalDeviceID[:]))
 		}
-		needNow := Need(globalFV, haveLocal, localFV.Version)
+		needNow := Need(globalFV, haveLocal, localFV.Version, fileVersionHasInvalidDevice(localFV, protocol.LocalDeviceID[:]))
 		if needBefore {
 			meta.removeNeeded(protocol.LocalDeviceID, oldGlobal)
 			if !needNow {
@@ -746,10 +746,10 @@ func (t readWriteTransaction) updateGlobal(gk, keyBuf, folder, device []byte, fi
 			continue
 		}
 		fv, have := fl.Get(dev[:])
-		if haveOldGlobal && Need(oldGlobalFV, have, fv.Version) {
+		if haveOldGlobal && Need(oldGlobalFV, have, fv.Version, fileVersionHasInvalidDevice(fv, dev[:])) {
 			meta.removeNeeded(dev, oldGlobal)
 		}
-		if Need(globalFV, have, fv.Version) {
+		if Need(globalFV, have, fv.Version, fileVersionHasInvalidDevice(fv, dev[:])) {
 			meta.addNeeded(dev, global)
 		}
 	}
@@ -781,7 +781,7 @@ func (t readWriteTransaction) updateLocalNeed(keyBuf, folder, name []byte, add b
 	return keyBuf, err
 }
 
-func Need(global FileVersion, haveLocal bool, localVersion protocol.Vector) bool {
+func Need(global FileVersion, haveLocal bool, localVersion protocol.Vector, localInvalid bool) bool {
 	// We never need an invalid file or a file without a valid version (just
 	// another way of expressing "invalid", really, until we fix that
 	// part...).
@@ -792,11 +792,29 @@ func Need(global FileVersion, haveLocal bool, localVersion protocol.Vector) bool
 	if global.Deleted && !haveLocal {
 		return false
 	}
+	// A local invalid entry means we have metadata but not usable bytes. This is
+	// how on-demand local eviction is represented, so it must still be needed
+	// even when the version equals the global valid version.
+	if haveLocal && localInvalid {
+		return true
+	}
 	// We don't need the global file if we already have the same version.
 	if haveLocal && localVersion.GreaterEqual(global.Version) {
 		return false
 	}
 	return true
+}
+
+func fileVersionHasInvalidDevice(fv FileVersion, device []byte) bool {
+	if len(device) == 0 {
+		return false
+	}
+	for _, dev := range fv.InvalidDevices {
+		if bytes.Equal(dev, device) {
+			return true
+		}
+	}
+	return false
 }
 
 // removeFromGlobal removes the device from the global version list for the
@@ -844,7 +862,7 @@ func (t readWriteTransaction) removeFromGlobal(gk, keyBuf, folder, device, file 
 
 	globalFV, haveGlobal := fl.GetGlobal()
 	// Add potential needs of the removed device
-	if haveGlobal && !globalFV.IsInvalid() && Need(globalFV, false, protocol.Vector{}) && !Need(oldGlobalFV, haveRemoved, removedFV.Version) {
+	if haveGlobal && !globalFV.IsInvalid() && Need(globalFV, false, protocol.Vector{}, false) && !Need(oldGlobalFV, haveRemoved, removedFV.Version, fileVersionHasInvalidDevice(removedFV, device)) {
 		keyBuf, global, _, err = t.getGlobalFromVersionList(keyBuf, folder, file, true, fl)
 		if err != nil {
 			return nil, err
@@ -877,10 +895,10 @@ func (t readWriteTransaction) removeFromGlobal(gk, keyBuf, folder, device, file 
 	// Remove potential device needs
 	shouldRemoveNeed := func(dev protocol.DeviceID) bool {
 		fv, have := fl.Get(dev[:])
-		if !Need(oldGlobalFV, have, fv.Version) {
+		if !Need(oldGlobalFV, have, fv.Version, fileVersionHasInvalidDevice(fv, dev[:])) {
 			return false // Didn't need it before
 		}
-		return !haveGlobal || !Need(globalFV, have, fv.Version)
+		return !haveGlobal || !Need(globalFV, have, fv.Version, fileVersionHasInvalidDevice(fv, dev[:]))
 	}
 	if shouldRemoveNeed(protocol.LocalDeviceID) {
 		meta.removeNeeded(protocol.LocalDeviceID, oldGlobal)
