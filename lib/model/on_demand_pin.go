@@ -327,7 +327,17 @@ func (m *model) onDemandCommitDeleted(folder string, req OnDemandCommitRequest) 
 		return OnDemandCommitResult{Operation: "deleted", Path: name, State: "metadataError", Reason: err.Error()}, err
 	}
 	if !ok {
-		return OnDemandCommitResult{Operation: "deleted", Path: name, State: "metadataMissing", Reason: "local metadata did not contain delete target"}, nil
+		current, ok, err = m.CurrentGlobalFile(folder, name)
+		if err != nil {
+			return OnDemandCommitResult{Operation: "deleted", Path: name, State: "metadataError", Reason: err.Error()}, err
+		}
+		if !ok {
+			return OnDemandCommitResult{Operation: "deleted", Path: name, State: "metadataMissing", Reason: "metadata did not contain delete target"}, nil
+		}
+		base := strings.TrimSpace(req.BaseRevision)
+		if base != "" && strings.TrimSpace(current.Version.String()) != base {
+			return OnDemandCommitResult{Operation: "deleted", Path: name, State: "baseMismatch", Reason: "base revision does not match current metadata"}, nil
+		}
 	}
 	deleted := current
 	deleted.SetDeleted(sr.shortID)

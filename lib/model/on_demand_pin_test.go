@@ -732,6 +732,39 @@ func TestOnDemandCommitDeletedDoesNotUseFolderScanner(t *testing.T) {
 	}
 }
 
+func TestOnDemandCommitDeletedAcceptsGlobalOnlyMetadataWithBaseRevision(t *testing.T) {
+	m, f, wcfgCancel := setupOnDemandSendReceiveFolder(t)
+	defer cleanupSRFolder(f, m, wcfgCancel)
+
+	name := "docs/report.sync-conflict-20260726-101112-device.txt"
+	file := protocol.FileInfo{
+		Name:    name,
+		Size:    int64(blocks[1].Size),
+		Blocks:  []protocol.BlockInfo{blocks[1]},
+		Version: protocol.Vector{}.Update(device1.Short()),
+	}
+	must(t, m.Index(device1, f.ID, []protocol.FileInfo{file}))
+
+	if local, ok, err := m.CurrentFolderFile(f.ID, name); err != nil || ok {
+		t.Fatalf("local metadata = %#v ok=%v err=%v, want missing", local, ok, err)
+	}
+	result, err := m.OnDemandCommit(f.ID, OnDemandCommitRequest{
+		Operation:    "deleted",
+		Path:         name,
+		BaseRevision: file.Version.String(),
+	})
+	if err != nil {
+		t.Fatalf("OnDemandCommit() error = %v", err)
+	}
+	if !result.Confirmed || result.Operation != "deleted" || result.State != "deleted" || result.LocalRevision == "" || result.LocalSequence == 0 {
+		t.Fatalf("OnDemandCommit() result = %#v", result)
+	}
+	deleted, ok, err := m.CurrentFolderFile(f.ID, name)
+	if err != nil || !ok || !deleted.IsDeleted() {
+		t.Fatalf("deleted local metadata = %#v ok=%v err=%v", deleted, ok, err)
+	}
+}
+
 func TestOnDemandPinRegistryQueuesPinnedFiles(t *testing.T) {
 	name := "remote-only.txt"
 	existingFile := setupFile(name, []int{0})
